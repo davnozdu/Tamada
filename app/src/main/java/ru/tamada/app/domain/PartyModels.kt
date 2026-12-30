@@ -63,6 +63,17 @@ enum class GuestMood(val labelRu: String) {
     AWAY("Отошёл от стола")
 }
 
+enum class GuestTemperament(
+    val titleRu: String,
+    val defaultLikesToasts: Boolean,
+    val defaultLikesDancing: Boolean,
+    val defaultLikesSpotlight: Boolean
+) {
+    CENTER_OF_ATTENTION("Душа компании", true, true, true),
+    BALANCED("По настроению", true, true, true),
+    SHY_OBSERVER("Спокойный (не дёргать)", false, false, false)
+}
+
 data class DrinkInventoryItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -93,6 +104,11 @@ data class Guest(
     val name: String,
     val isChild: Boolean = false,
     val preferredDrink: String = "Вино",
+    val temperament: GuestTemperament = GuestTemperament.BALANCED,
+    val likesToasts: Boolean = true,
+    val likesDancing: Boolean = true,
+    val likesSpotlight: Boolean = true,
+    val characterNote: String = "",
     val toastsCount: Int = 0,
     val mood: GuestMood = GuestMood.ACTIVE,
     val voiceEnrolled: Boolean = false,

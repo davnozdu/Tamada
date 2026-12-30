@@ -138,6 +138,38 @@ class SkazIpcClient(private val context: Context) {
         }
     }
 
+    fun playSfxByQuery(query: String, volume: Float = 0.9f) {
+        try {
+            skazService?.playSfxByQuery(query, volume)
+        } catch (e: Exception) {
+            Log.w(TAG, "playSfxByQuery failed: ${e.message}")
+        }
+    }
+
+    fun playBackgroundMusic(moodQuery: String, volume: Float = 0.5f) {
+        try {
+            skazService?.playBackgroundMusic(moodQuery, volume)
+        } catch (e: Exception) {
+            Log.w(TAG, "playBackgroundMusic failed: ${e.message}")
+        }
+    }
+
+    fun setBackgroundMusicVolume(volume: Float) {
+        try {
+            skazService?.setBackgroundMusicVolume(volume.coerceIn(0f, 1f))
+        } catch (e: Exception) {
+            Log.w(TAG, "setBackgroundMusicVolume failed: ${e.message}")
+        }
+    }
+
+    fun stopBackgroundMusic() {
+        try {
+            skazService?.stopBackgroundMusic()
+        } catch (e: Exception) {
+            Log.w(TAG, "stopBackgroundMusic failed: ${e.message}")
+        }
+    }
+
     fun stop() {
         try {
             skazService?.stop()

@@ -68,7 +68,9 @@ fun LiveHostScreen(
     onInterruptHost: () -> Unit,
     onAskOpenFloor: () -> Unit,
     onConfirmGuestFloor: (String) -> Unit,
-    onFinishGuestFloor: () -> Unit
+    onFinishGuestFloor: () -> Unit,
+    onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
+    onToggleMusic: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -273,6 +275,33 @@ fun LiveHostScreen(
                         if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
                     )
                 }
+            )
+        }
+
+        // Skaz Live Sound & Music Director bar
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            AssistChip(
+                onClick = onToggleMusic,
+                label = { Text(if (state.isMusicPlaying) "🔇 Стоп музыка" else "🎵 Музыка (Skaz)") }
+            )
+            AssistChip(
+                onClick = { onTriggerSfx("glass_clink", "clinking wine glasses cheers", "Звон бокалов") },
+                label = { Text("🥂 Чокнуться") }
+            )
+            AssistChip(
+                onClick = { onTriggerSfx("applause", "warm crowd applause", "Аплодисменты") },
+                label = { Text("👏 Хлопки") }
+            )
+            AssistChip(
+                onClick = { onTriggerSfx("laughter", "friendly party laughter", "Смех") },
+                label = { Text("😂 Смех") }
+            )
+            AssistChip(
+                onClick = { onTriggerSfx("drumroll", "short drumroll fanfare", "Барабанная дробь") },
+                label = { Text("🥁 Дробь") }
             )
         }
 

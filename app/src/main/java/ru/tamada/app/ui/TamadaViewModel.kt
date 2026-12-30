@@ -18,6 +18,7 @@ import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
+import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.HostFeedItem
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
@@ -80,7 +81,8 @@ data class TamadaUiState(
     val benchmarkReport: String? = null,
     val isRunningBenchmark: Boolean = false,
     val isGeneratingScenario: Boolean = false,
-    val floorState: FloorState = FloorState.Idle
+    val floorState: FloorState = FloorState.Idle,
+    val isMusicPlaying: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -116,8 +118,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             skazClient.isSpeaking.collect { speaking ->
                 _uiState.update { it.copy(isSpeaking = speaking) }
-                // Echo avoidance: pause mic while Skaz speaks
+                // Echo avoidance + automatic music ducking while Tamada speaks
                 localAudioAnalyzer.setPausedForSpeech(speaking)
+                if (_uiState.value.isMusicPlaying) {
+                    skazClient.setBackgroundMusicVolume(if (speaking) 0.14f else 0.55f)
+                }
                 if (_uiState.value.isLive) {
                     if (speaking) rayaClient.stopListening() else rayaClient.startListening()
                 }
@@ -188,6 +193,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+            is FloorState.GuestSpeaking -> {
+                // Predict end of toast from natural Russian closing phrases -> instant glasses clink + applause!
+                val closingCue = listOf("ура", "выпьем", "за вас", "за всех", "до дна", "с новым годом", "будем", "за нас", "поднимем")
+                if (closingCue.any { text.contains(it) }) {
+                    finishGuestFloorAndThank()
+                }
+            }
             else -> Unit
         }
     }
@@ -214,6 +226,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun confirmGuestFloor(guestName: String) {
         skazClient.stop()
+        if (_uiState.value.isMusicPlaying) {
+            skazClient.setBackgroundMusicVolume(0.10f)
+        }
         _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(guestName)) }
         speakAndLog(
             text = "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю.",
@@ -227,6 +242,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun finishGuestFloorAndThank() {
         val speaking = _uiState.value.floorState as? FloorState.GuestSpeaking ?: return
         val name = speaking.guestName
+        // Instant festive accompaniment via Skaz free sound library: clinking glasses + applause/laughter!
+        skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
+        skazClient.playSfxByQuery("clinking wine glasses cheers applause laughter", 0.9f)
+        if (_uiState.value.isMusicPlaying) {
+            skazClient.setBackgroundMusicVolume(0.55f)
+        }
         _uiState.update { state ->
             state.copy(
                 floorState = FloorState.Idle,
@@ -236,12 +257,46 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         speakAndLog(
-            text = "Спасибо огромное, $name! Замечательные слова — давайте поаплодируем!",
+            text = "Спасибо огромное, $name! Замечательные слова — чокаемся и аплодируем!",
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
-            postSfxId = null,
-            source = "Благодарность"
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
+            source = "Благодарность + SFX"
         )
+    }
+
+    fun triggerSoundEffect(sfxId: String, libraryQuery: String, displayLabel: String) {
+        skazClient.playSfx(sfxId, 0.95f)
+        skazClient.playSfxByQuery(libraryQuery, 0.9f)
+        val item = HostFeedItem(
+            voiceId = "sfx",
+            preSfxId = sfxId,
+            text = "🎵 Звуковой эффект: $displayLabel",
+            source = "Skaz SFX"
+        )
+        _uiState.update { it.copy(feed = listOf(item) + it.feed.take(29)) }
+    }
+
+    fun toggleBackgroundMusic() {
+        val playing = _uiState.value.isMusicPlaying
+        if (playing) {
+            skazClient.stopBackgroundMusic()
+            _uiState.update { it.copy(isMusicPlaying = false) }
+        } else {
+            val sc = _uiState.value.plan.scenario
+            val moodQuery = when {
+                sc.occasion == ru.tamada.app.domain.PartyOccasion.KIDS_PARTY ->
+                    ru.tamada.ipc.IpcConstants.MusicMoods.KIDS_FUN
+                sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.CALM ->
+                    ru.tamada.ipc.IpcConstants.MusicMoods.COZY_FESTIVE
+                sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.ENERGETIC && sc.allowMusicAndDance ->
+                    ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY
+                else ->
+                    ru.tamada.ipc.IpcConstants.MusicMoods.JOYFUL_PARTY
+            }
+            skazClient.playBackgroundMusic(moodQuery, 0.55f)
+            _uiState.update { it.copy(isMusicPlaying = true) }
+        }
     }
 
     fun updateTableMenuText(text: String) {
@@ -487,7 +542,16 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
      * Enrolls a guest on arrival: records a 10-second voice sample and hands its URI to Raya
      * for local speaker embedding extraction.
      */
-    fun recordAndAddGuest(name: String, isChild: Boolean, preferredDrink: String) {
+    fun recordAndAddGuest(
+        name: String,
+        isChild: Boolean,
+        preferredDrink: String,
+        temperament: GuestTemperament,
+        likesToasts: Boolean,
+        likesDancing: Boolean,
+        likesSpotlight: Boolean,
+        characterNote: String
+    ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || _uiState.value.isRecordingSample) return
 
@@ -495,7 +559,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val guest = Guest(
                 name = trimmed,
                 isChild = isChild,
-                preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink
+                preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
+                temperament = temperament,
+                likesToasts = if (isChild) false else likesToasts,
+                likesDancing = likesDancing,
+                likesSpotlight = likesSpotlight,
+                characterNote = characterNote.trim()
             )
 
             val samplesDir = File(appContext.filesDir, "guest_samples").apply { mkdirs() }
@@ -554,15 +623,33 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addGuestQuick(name: String, isChild: Boolean, preferredDrink: String) {
+    fun addGuestQuick(
+        name: String,
+        isChild: Boolean,
+        preferredDrink: String,
+        temperament: GuestTemperament,
+        likesToasts: Boolean,
+        likesDancing: Boolean,
+        likesSpotlight: Boolean,
+        characterNote: String
+    ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         val guest = Guest(
             name = trimmed,
             isChild = isChild,
-            preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink
+            preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
+            temperament = temperament,
+            likesToasts = if (isChild) false else likesToasts,
+            likesDancing = likesDancing,
+            likesSpotlight = likesSpotlight,
+            characterNote = characterNote.trim()
         )
         _uiState.update { it.copy(guests = it.guests + guest) }
+    }
+
+    fun removeGuest(guestId: String) {
+        _uiState.update { it.copy(guests = it.guests.filterNot { g -> g.id == guestId }) }
     }
 
     fun cycleGuestMood(guestId: String) {
@@ -742,18 +829,23 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         partyTickerJob = null
         localAudioAnalyzer.stop()
         rayaClient.stopListening()
+        skazClient.stopBackgroundMusic()
         skazClient.stop()
-        _uiState.update { it.copy(isLive = false, dimScreenForTripod = false) }
+        _uiState.update { it.copy(isLive = false, dimScreenForTripod = false, isMusicPlaying = false) }
     }
 
     fun triggerAction(actionType: PartyDirector.ActionType) {
         val state = _uiState.value
         val target = when (actionType) {
             PartyDirector.ActionType.GAME_KIDS ->
-                state.guests.filter { it.isChild }.randomOrNull() ?: state.guests.randomOrNull()
+                state.guests.filter { it.isChild }.randomOrNull()
+                    ?: state.guests.filter { it.likesSpotlight }.randomOrNull()
             PartyDirector.ActionType.TOAST ->
-                state.guests.filter { !it.isChild }.minByOrNull { it.toastsCount }
-            else -> state.guests.randomOrNull()
+                state.guests.filter { !it.isChild && it.likesToasts }.minByOrNull { it.toastsCount }
+            PartyDirector.ActionType.GAME_ADULT,
+            PartyDirector.ActionType.CHECK_IN_QUIET_GUEST ->
+                state.guests.filter { it.likesSpotlight }.randomOrNull()
+            else -> state.guests.filter { it.likesSpotlight }.randomOrNull()
         }
         val decision = director.buildDecision(
             actionType = actionType,

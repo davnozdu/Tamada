@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 onRecordAndAddGuest = vm::recordAndAddGuest,
                                 onQuickAddGuest = vm::addGuestQuick,
+                                onRemoveGuest = vm::removeGuest,
                                 onStartLive = {
                                     vm.startParty()
                                     navigateToTab(TamadaTab.LIVE.route)
@@ -177,7 +178,9 @@ class MainActivity : ComponentActivity() {
                                 onInterruptHost = vm::interruptHostNow,
                                 onAskOpenFloor = vm::askOpenFloor,
                                 onConfirmGuestFloor = vm::confirmGuestFloor,
-                                onFinishGuestFloor = vm::finishGuestFloorAndThank
+                                onFinishGuestFloor = vm::finishGuestFloorAndThank,
+                                onTriggerSfx = vm::triggerSoundEffect,
+                                onToggleMusic = vm::toggleBackgroundMusic
                             )
                         }
                     }

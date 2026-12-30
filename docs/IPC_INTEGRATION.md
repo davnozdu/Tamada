@@ -52,7 +52,26 @@ class SkazIpcService : Service() {
         }
 
         override fun playSfx(sfxId: String, volume: Float) {
-            // Проиграть одиночный звуковой эффект из базы Skaz
+            // Проиграть одиночный звуковой эффект из базы Skaz (glass_clink, applause, laughter, drumroll...)
+        }
+
+        override fun playSfxByQuery(query: String, volume: Float) {
+            // Найти и проиграть звук из бесплатной медиатеки Skaz по запросу
+            // (напр. "clinking wine glasses cheers applause laughter")
+        }
+
+        override fun playBackgroundMusic(moodQuery: String, volume: Float) {
+            // Включить фоновую музыку из бесплатной медиатеки Skaz по настроению
+            // (напр. "cozy festive jazz", "energetic dance party")
+        }
+
+        override fun setBackgroundMusicVolume(volume: Float) {
+            // Audio ducking: Тамада приглушает музыку до 0.10–0.14f, пока говорит гость или Тамада,
+            // и возвращает 0.55f после завершения тоста
+        }
+
+        override fun stopBackgroundMusic() {
+            // Остановить фоновую музыку
         }
 
         override fun stop() {

@@ -5,7 +5,7 @@ package ru.tamada.ipc
  * between Tamada, Skaz (reader / TTS + SFX), and Raya (voice assistant / STT + LLM).
  */
 object IpcConstants {
-    const val PROTOCOL_VERSION = 1
+    const val PROTOCOL_VERSION = 2
 
     /** Intent action exported by Skaz's Bound Service implementing ISkazService. */
     const val ACTION_SKAZ_SERVICE = "ru.tamada.ipc.ACTION_SKAZ_SERVICE"
@@ -28,6 +28,16 @@ object IpcConstants {
         const val MAGIC_CHIME = "magic_chime"
         const val TIMER_TICK = "timer_tick"
         const val APPLAUSE = "applause"
+        const val LAUGHTER = "laughter"
+        const val CHEERS = "cheers"
+    }
+
+    /** Natural-language mood queries for Skaz's free background music library. */
+    object MusicMoods {
+        const val COZY_FESTIVE = "cozy festive jazz acoustic background"
+        const val JOYFUL_PARTY = "happy upbeat holiday background music"
+        const val DANCE_ENERGY = "energetic dance party pop music"
+        const val KIDS_FUN = "playful cheerful kids holiday music"
     }
 
     /** Standard voice personas that Skaz can map to local TTS voices. */

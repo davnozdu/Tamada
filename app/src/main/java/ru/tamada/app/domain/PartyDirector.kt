@@ -56,7 +56,8 @@ class PartyDirector {
 
         val phase = computePhase(elapsedMinutes, plan.durationMinutes)
         val tiredGuest = guests.firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
-        val quietGuest = guests.firstOrNull { it.mood == GuestMood.QUIET }
+        // Only check in on quiet guests who actually welcome attention
+        val quietGuest = guests.firstOrNull { it.mood == GuestMood.QUIET && it.likesSpotlight }
 
         // 1. Safety / pacing check
         if (tiredGuest != null && plan.pacingMode != PacingMode.PAUSED) {
@@ -88,7 +89,10 @@ class PartyDirector {
                 baseIntervalSec
             }
             if (secondsSinceLastToast >= effectiveInterval) {
-                val target = guests.filter { !it.isChild }.minByOrNull { it.toastsCount }
+                // Respect guest boundaries: only pick adults who welcome toasts
+                val target = guests
+                    .filter { !it.isChild && it.likesToasts && it.mood != GuestMood.AWAY }
+                    .minByOrNull { it.toastsCount }
                 return buildDecision(ActionType.TOAST, plan, guests, phase, target, observation)
             }
         }
@@ -177,14 +181,22 @@ class PartyDirector {
         val guestListText = if (guests.isEmpty()) {
             "Гости ещё не зарегистрированы"
         } else {
-            guests.joinToString(", ") { g ->
+            guests.joinToString("; ") { g ->
                 val role = if (g.isChild) "ребёнок" else "взрослый (${g.toastsCount} тостов)"
-                "${g.name} [$role, ${g.mood.labelRu}]"
+                val prefs = buildList {
+                    add(g.temperament.titleRu)
+                    if (!g.likesToasts && !g.isChild) add("НЕ предлагать тосты")
+                    if (!g.likesSpotlight) add("НЕ дёргать в центр внимания")
+                    if (g.likesDancing) add("любит танцевать")
+                    if (g.characterNote.isNotBlank()) add(g.characterNote.take(60))
+                }.joinToString(", ")
+                "${g.name} [$role, ${g.mood.labelRu}: $prefs]"
             }
         }
 
         val systemPrompt = buildString {
-            append("Ты харизматичный, ненавязчивый домашний конференсье (Тамада). ")
+            append("Ты максимально доброжелательный, тактичный и ненавязчивый домашний конференсье (Тамада). ")
+            append("Главное правило: комфорт гостей превыше всего — никогда не навязывайся, не заставляй и не смущай тех, кто помечен как «НЕ дёргать» или «НЕ предлагать тосты». ")
             append("Повод: ${sc.occasion.titleRu}. Атмосфера: ${sc.atmosphere.titleRu}. Фаза: ${phase.titleRu}. ")
             append("Ограничения: ")
             append(if (sc.isAdult18Plus) "вечеринка 18+; " else "строго семейный/культурный формат без 18+; ")
