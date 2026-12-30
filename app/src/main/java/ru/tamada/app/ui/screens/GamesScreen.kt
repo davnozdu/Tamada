@@ -36,8 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import ru.tamada.app.domain.CellState
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.Guest
+import ru.tamada.app.domain.VoiceBattleshipEngine
 import ru.tamada.app.ui.TamadaUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -55,7 +57,10 @@ fun GamesScreen(
     onFlipCoin: () -> Unit,
     onSpokenGameAnswer: (String) -> Unit,
     onStartTelegramLottery: () -> Unit,
-    onFinishTelegramLottery: () -> Unit
+    onFinishTelegramLottery: () -> Unit,
+    onGenerateOfflinePack: () -> Unit,
+    onStartBattleship: () -> Unit,
+    onFireBattleship: (Int, Int) -> Unit
 ) {
     val selectedCategory = state.selectedGameCategory
     val card = state.activeGameCard
@@ -136,11 +141,11 @@ fun GamesScreen(
             style = MaterialTheme.typography.bodySmall
         )
 
-        // Category chips (automatically filtered for Solo 1-on-1 mode!)
-        val visibleCategories = if (isSolo) {
-            GameCategory.entries.filter { it.soloFriendly }
-        } else {
-            GameCategory.entries
+        // Category chips (automatically filtered for Solo 1-on-1 & 18+ mode!)
+        val allow18 = state.plan.scenario.isAdult18Plus
+        val visibleCategories = GameCategory.entries.filter { cat ->
+            (!isSolo || cat.soloFriendly) &&
+                (allow18 || cat != GameCategory.DRINKING_GAMES)
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -307,19 +312,77 @@ fun GamesScreen(
             }
         }
 
-        // AI endless round generator
-        OutlinedButton(
-            onClick = onGenerateAiRound,
-            enabled = !state.isGeneratingGameRound,
-            modifier = Modifier.fillMaxWidth()
+        // AI endless round generator + Offline Pack Generator (for cruises / trips without internet!)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onGenerateAiRound,
+                enabled = !state.isGeneratingGameRound,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (state.isGeneratingGameRound) "✨ ..." else "✨ +1 от ИИ")
+            }
+            Button(
+                onClick = onGenerateOfflinePack,
+                enabled = !state.isGeneratingGameRound,
+                modifier = Modifier.weight(1.3f)
+            ) {
+                Text(
+                    if (state.isGeneratingGameRound) "Генерация..."
+                    else "📦 +10 раундов офлайн"
+                )
+            }
+        }
+        Text(
+            state.offlinePackStatus
+                ?: "📦 В офлайн-запасе от ИИ: ${state.customOfflineGamesCount} раундов (работает в круизе без интернета)",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        // Voice Battleship 5x5 (1-on-1 with Tamada!)
+        val bs = state.battleship
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
-            Text(
-                if (state.isGeneratingGameRound) {
-                    "✨ Придумываем новый раунд..."
-                } else {
-                    "✨ Придумать свежий раунд через ИИ"
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🚢 Голосовой Морской бой (5×5)", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(onClick = onStartBattleship) {
+                        Text(if (bs.active) "Новая партия" else "▶ Играть")
+                    }
                 }
-            )
+                Text(bs.lastCommentary, style = MaterialTheme.typography.bodySmall)
+
+                if (bs.active && bs.aiBoard.size == VoiceBattleshipEngine.SIZE) {
+                    // Compact 5x5 grid: tap a cell OR say "Б3" via the voice button!
+                    for (r in 0 until VoiceBattleshipEngine.SIZE) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (c in 0 until VoiceBattleshipEngine.SIZE) {
+                                val cell = bs.aiBoard[r][c]
+                                val label = when (cell) {
+                                    CellState.HIT -> "💥"
+                                    CellState.MISS -> "•"
+                                    else -> "${VoiceBattleshipEngine.COLS_RU[c]}${r + 1}"
+                                }
+                                OutlinedButton(
+                                    onClick = { onFireBattleship(r, c) },
+                                    enabled = bs.winner == null && cell != CellState.HIT && cell != CellState.MISS,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Quick Dance Pause button (plays energetic music via Skaz + invites dance lovers)

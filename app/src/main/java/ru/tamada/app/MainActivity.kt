@@ -336,7 +336,10 @@ class MainActivity : ComponentActivity() {
                                         onFlipCoin = vm::flipCoin,
                                         onSpokenGameAnswer = vm::submitSpokenGameAnswer,
                                         onStartTelegramLottery = vm::startTelegramDiceLottery,
-                                        onFinishTelegramLottery = vm::finishTelegramDiceLottery
+                                        onFinishTelegramLottery = vm::finishTelegramDiceLottery,
+                                        onGenerateOfflinePack = { vm.generateOfflineRoundsPack(10) },
+                                        onStartBattleship = vm::startNewBattleship,
+                                        onFireBattleship = vm::fireBattleshipAt
                                     )
                                 }
                                 composable(TamadaTab.LIVE.route) {

@@ -7,10 +7,14 @@ enum class GameCategory(val titleRu: String, val emoji: String, val soloFriendly
     WOULD_YOU_RATHER("Что бы ты выбрал?", "⚖️", true),
     SOLO_TRIVIA("Блиц-викторина", "🧠", true),
     THREE_CLUES("3 подсказки", "🔍", true),
+    TWENTY_QUESTIONS("20 вопросов", "❓", true),
     DANETKI("Данетки", "🕵️", true),
     GUESS_MOVIE("Угадай фильм", "🎬", true),
     FIVE_SECONDS("3 вещи за 5 сек", "⏱", true),
+    TEAM_VS_TEAM("Команда на команду", "⚔️", false),
     WHO_AMONG_US("Кто из нас?", "👉", false),
+    TRUTH_OR_DARE("Правда или действие", "🎯", true),
+    DRINKING_GAMES("Алко-игры 18+", "🍻", false),
     SEATED_CHARADES("Тихий Крокодил", "🎭", false),
     KIDS_RIDDLES("Детские загадки", "🎅", false),
     DANCE_PAUSE("Танцевальная пауза", "💃", false)
@@ -399,11 +403,263 @@ object PartyGamesCatalog {
             category = GameCategory.THREE_CLUES,
             prompt = "Угадай по 3 подсказкам: 1) Он есть почти в каждой квартире, но его редко замечают, пока не сломается. 2) Внутри него всегда зима. 3) Ночью к нему тайно подходят за кусочком сыра. Что это?",
             answerOrHint = "Холодильник!"
+        ),
+
+        // === АЛКО-ИГРЫ ДЛЯ КОМПАНИЙ (18+, кто без алко — глоток сока/воды!) ===
+        GameCard(
+            id = "dg1",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Я никогда не... засыпал на вечеринке раньше всех! Кто хоть раз так делал — делает глоток (кто без алкоголя — глоток сока)!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+        GameCard(
+            id = "dg2",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Я никогда не... писал сообщение бывшим после бокала-другого! Кто грешен — делаем глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+        GameCard(
+            id = "dg3",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Я никогда не... терял телефон или ключи на празднике! У кого бывало — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+        GameCard(
+            id = "dg4",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Я никогда не... пел в караоке так громко, что на следующий день пропал голос! Кто пел — поднимаем бокал на глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+        GameCard(
+            id = "dg5",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Я никогда не... уезжал спонтанно в другой город или страну без плана! Смелые путешественники — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+        GameCard(
+            id = "dg6",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Угадал или глоток! Правда или ложь: в Древнем Риме солдатам иногда выдавали зарплату солью. Выберите ответ — кто не угадает, делает глоток!",
+            answerOrHint = "ПРАВДА! От латинского слова sal (соль) даже произошло английское salary. Кто сказал «ложь» — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+        GameCard(
+            id = "dg7",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Угадал или глоток! Правда или ложь: шампанское под пробкой находится под давлением выше, чем в автомобильной шине. Кто не угадает — глоток!",
+            answerOrHint = "ПРАВДА! В бутылке шампанского около 5–6 атмосфер, а в шине авто ~2–2,5. Кто ошибся — пьёт!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+        GameCard(
+            id = "dg8",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Угадал или глоток! Правда или ложь: водка замерзает при температуре минус 5 градусов. Решайте — кто не угадает, делает глоток!",
+            answerOrHint = "ЛОЖЬ! Обычная 40-градусная водка замерзает примерно при минус 24–27 градусах. Кто поверил — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+        GameCard(
+            id = "dg9",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Чёт или Нечет! Каждый за столом загадывает — чётное или нечётное число выпадет на кубике. Скажите мне «кинь кубик»! Кто не угадал — делает глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+        GameCard(
+            id = "dg10",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Орёл или Решка на глоток! Выберите сторону монетки и скажите мне «подбрось монетку». Кто не угадал — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+        GameCard(
+            id = "dg11",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Запретное слово на 10 минут! С этой секунды за столом нельзя произносить слово «ТЕЛЕФОН» и «РАБОТА». Кто проговорился — делает штрафной глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.BELL
+        ),
+        GameCard(
+            id = "dg12",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Запретное слово на 5 минут! Нельзя говорить слова «ДА» и «НЕТ» — отвечайте как угодно, но без них. Кто сорвался — делает глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.BELL
+        ),
+        GameCard(
+            id = "dg13",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Категория по кругу! Называйте по очереди коктейли или напитки без повторов. У каждого 5 секунд — кто запнулся, делает глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.TIMER_TICK
+        ),
+        GameCard(
+            id = "dg14",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Категория по кругу! Называйте по очереди европейские города без повторов. Кто замялся дольше 5 секунд — глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.TIMER_TICK
+        ),
+        GameCard(
+            id = "dg15",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Весёлое правило стола на 10 минут: бокал можно брать ТОЛЬКО левой рукой! Кто взял правой — штрафной глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.FANFARE
+        ),
+        GameCard(
+            id = "dg16",
+            category = GameCategory.DRINKING_GAMES,
+            prompt = "Правило «Маленького человечка»: перед каждым глотком нужно снять воображаемого маленького человечка с края бокала, а после глотка — аккуратно посадить обратно. Кто забыл — ещё глоток!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.FANFARE
+        ),
+
+        // === ПРАВДА ИЛИ ДЕЙСТВИЕ (простые и доброжелательные варианты) ===
+        GameCard(
+            id = "td1",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда: Какой самый смешной или нелепый случай произошёл с тобой в поездке или отпуске?"
+        ),
+        GameCard(
+            id = "td2",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие: Скажи искренний комплимент человеку, который сидит справа от тебя (или в камеру, если мы вдвоём)!"
+        ),
+        GameCard(
+            id = "td3",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда: Какая песня тебе тайно нравится, хотя ты обычно никому в этом не признаёшься?"
+        ),
+        GameCard(
+            id = "td4",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие: Изобрази голосом и интонацией диктора новостей прогноз погоды на завтра!"
+        ),
+        GameCard(
+            id = "td5",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда: Если бы можно было прямо сейчас бросить все дела и сменить профессию на любую в мире — кем бы ты стал?"
+        ),
+        GameCard(
+            id = "td6",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие: Произнеси самый короткий и самый смешной тост в своей жизни — ровно из трёх слов!"
+        ),
+        GameCard(
+            id = "td7",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда: Какую самую импульсивную покупку ты совершил за последний год?"
+        ),
+        GameCard(
+            id = "td8",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие: До следующего своего хода говори чуть более торжественным голосом, как ведущий церемонии Оскар!"
+        ),
+        GameCard(
+            id = "td9",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда: Какой совет ты бы дал самому себе 10 лет назад?"
+        ),
+        GameCard(
+            id = "td10",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие: Напей 5 секунд мелодии любой известной песни без слов — пусть остальные угадают!"
+        ),
+        GameCard(
+            id = "td11",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Правда 18+: Какое самое смелое или авантюрное свидание было в твоей жизни?",
+            isAdult18Plus = true,
+            isKidsFriendly = false
+        ),
+        GameCard(
+            id = "td12",
+            category = GameCategory.TRUTH_OR_DARE,
+            prompt = "Действие 18+: Подними бокал и скажи дерзкий, но доброжелательный тост за самое весёлое приключение этого года (или сделай глоток, если пасуешь)!",
+            isAdult18Plus = true,
+            isKidsFriendly = false,
+            preSfxId = IpcConstants.Sfx.GLASS_CLINK
+        ),
+
+        // === КОМАНДА НА КОМАНДУ (голосом, без реквизита!) ===
+        GameCard(
+            id = "tvt1",
+            category = GameCategory.TEAM_VS_TEAM,
+            prompt = "Команда на команду — «К счастью / К сожалению»! Я начинаю историю: «Мы вышли на палубу круизного лайнера в открытом море». Команда А продолжает фразой «К сожалению...», Команда Б спасает фразой «К счастью...» — поехали по кругу!",
+            preSfxId = IpcConstants.Sfx.FANFARE
+        ),
+        GameCard(
+            id = "tvt2",
+            category = GameCategory.TEAM_VS_TEAM,
+            prompt = "Команда на команду — «Последнее слово»! Тема: вещи, которые можно найти в чемодане туриста. Команды называют слова по очереди, пауза больше 3 секунд — балл соперникам!",
+            preSfxId = IpcConstants.Sfx.TIMER_TICK
+        ),
+        GameCard(
+            id = "tvt3",
+            category = GameCategory.TEAM_VS_TEAM,
+            prompt = "Команда на команду — «Объясни за 30 секунд (Alias)»! Капитан Команды А объясняет своей команде слово «КОМПАС» без однокоренных слов — время пошло!",
+            answerOrHint = "Слово было: КОМПАС. Следующий ход — Команда Б!",
+            preSfxId = IpcConstants.Sfx.TIMER_TICK
+        ),
+        GameCard(
+            id = "tvt4",
+            category = GameCategory.TEAM_VS_TEAM,
+            prompt = "Команда на команду — «Адвокат абсурда»! Команда А за 30 секунд серьёзно доказывает, почему пиццу нужно есть с ананасами, а Команда Б — почему это преступление. Кто смешнее — тому балл!",
+            preSfxId = IpcConstants.Sfx.DRUMROLL
+        ),
+
+        // === 20 ВОПРОСОВ (1-на-1 или компанией) ===
+        GameCard(
+            id = "q20_1",
+            category = GameCategory.TWENTY_QUESTIONS,
+            prompt = "Игра «20 вопросов»! Я загадал предмет, который есть почти в каждом путешествии. Задавай вопросы, на которые можно ответить только «Да» или «Нет»!",
+            answerOrHint = "Загаданное слово: ЧЕМОДАН (или загранпаспорт — можешь засчитать оба близких варианта!)."
+        ),
+        GameCard(
+            id = "q20_2",
+            category = GameCategory.TWENTY_QUESTIONS,
+            prompt = "Игра «20 вопросов»! Я загадал известное животное, которое умеет плавать и живёт в холодном климате. У тебя 20 вопросов «Да/Нет» — поехали!",
+            answerOrHint = "Загаданное животное: ПИНГВИН!"
+        ),
+        GameCard(
+            id = "q20_3",
+            category = GameCategory.TWENTY_QUESTIONS,
+            prompt = "Игра «20 вопросов»! Я загадал популярный музыкальный инструмент. Спрашивай «Да/Нет» — угадаешь быстрее, чем за 10 вопросов?",
+            answerOrHint = "Загаданный инструмент: ГИТАРА!"
         )
     )
 
-    fun filtered(category: GameCategory?, allow18Plus: Boolean, soloOnly: Boolean = false): List<GameCard> {
-        return allCards.filter { card ->
+    fun filtered(
+        category: GameCategory?,
+        allow18Plus: Boolean,
+        soloOnly: Boolean = false,
+        extraCards: List<GameCard> = emptyList()
+    ): List<GameCard> {
+        return (allCards + extraCards).filter { card ->
             (category == null || card.category == category) &&
                 (allow18Plus || !card.isAdult18Plus) &&
                 (!soloOnly || card.category.soloFriendly)

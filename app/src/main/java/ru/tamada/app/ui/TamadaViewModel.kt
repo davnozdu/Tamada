@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
+import ru.tamada.app.domain.BattleshipState
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.GameCard
@@ -34,6 +35,7 @@ import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.TableObservation
+import ru.tamada.app.domain.VoiceBattleshipEngine
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
 import ru.tamada.app.ipc.SkazIpcClient
@@ -53,6 +55,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ru.tamada.app.remote.TamadaBluetoothServer
 import ru.tamada.app.remote.TamadaRemoteServer
+import ru.tamada.app.storage.CustomGamesStorage
 import ru.tamada.app.storage.EventStorage
 import ru.tamada.app.update.AppUpdater
 import ru.tamada.app.update.ReleaseInfo
@@ -114,6 +117,9 @@ data class TamadaUiState(
     val activeGameCard: GameCard? = PartyGamesCatalog.allCards.firstOrNull(),
     val showGameAnswer: Boolean = false,
     val isGeneratingGameRound: Boolean = false,
+    val customOfflineGamesCount: Int = 0,
+    val offlinePackStatus: String? = null,
+    val battleship: BattleshipState = BattleshipState(),
     val telegramConfig: TelegramConfig = TelegramConfig(),
     val telegramStatus: String? = null,
     val discoveredTelegramChats: List<TelegramDiscoveredChat> = emptyList(),
@@ -138,6 +144,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val telegramConfigStore = TelegramConfigStore(appContext)
     private val telegramClient = TelegramBotClient()
     private val eventStorage = EventStorage(appContext)
+    private val customGamesStorage = CustomGamesStorage(appContext)
     private val remoteServer = TamadaRemoteServer(appContext)
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
@@ -160,6 +167,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             savedEvents = updatedEvents,
             guestDirectory = eventStorage.loadGuestDirectory(),
             soloProfile = eventStorage.loadSoloProfile(),
+            customOfflineGamesCount = customGamesStorage.loadAll().size,
             plan = activeEvent.plan,
             guests = activeEvent.guests,
             llmConfig = llmConfigStore.load(),
@@ -404,7 +412,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val allow18 = state.plan.scenario.isAdult18Plus
         val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
             state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        val cards = PartyGamesCatalog.filtered(category, allow18, soloOnly = isSolo)
+        val cards = PartyGamesCatalog.filtered(category, allow18, soloOnly = isSolo, extraCards = customGamesStorage.loadAll())
         val next = cards.firstOrNull { it.id !in playedGameCardIds } ?: cards.firstOrNull()
         _uiState.update {
             it.copy(
@@ -421,7 +429,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val allow18 = state.plan.scenario.isAdult18Plus
         val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
             state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18, soloOnly = isSolo)
+        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18, soloOnly = isSolo, extraCards = customGamesStorage.loadAll())
         var unplayed = pool.filter { it.id !in playedGameCardIds }
         if (unplayed.isEmpty()) {
             playedGameCardIds.clear()
@@ -429,6 +437,114 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val next = unplayed.randomOrNull()
         _uiState.update { it.copy(activeGameCard = next, showGameAnswer = false) }
+    }
+
+    /**
+     * Generates a batch of 10 fresh rounds via the connected LLM and saves them permanently
+     * into custom_games.json so they work 100% offline on cruises / trips without internet!
+     */
+    fun generateOfflineRoundsPack(count: Int = 10) {
+        if (_uiState.value.isGeneratingGameRound) return
+        val state = _uiState.value
+        val category = state.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        val cfg = state.llmConfig
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isGeneratingGameRound = true,
+                    offlinePackStatus = "✨ Генерируем $count раундов «${category.titleRu}» для офлайна..."
+                )
+            }
+            val sc = state.plan.scenario
+            val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
+            val langNote = if (langs.size > 1) {
+                "Языки компании: ${langs.joinToString(", ") { it.promptName }} (коротко дублируй на них). "
+            } else {
+                "Язык: ${langs.first().promptName}. "
+            }
+            val sys = "Ты генератор карточек для голосовых застольных игр. $langNote" +
+                "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
+                "Верни строго $count строк. Каждая строка формата: ВОПРОС | ОТВЕТ (если ответ не нужен, просто ВОПРОС). Без нумерации."
+            val usr = "Придумай $count свежих, простых и смешных раундов для игры «${category.titleRu}» (повод: ${sc.occasion.titleRu})."
+
+            val reply: String? = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 900)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+            }
+
+            if (reply != null) {
+                val parsed = reply.lines()
+                    .map { it.trim().trimStart('-', '*', '•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')').trim() }
+                    .filter { it.length > 10 }
+                    .map { line ->
+                        val parts = line.split("|")
+                        GameCard(
+                            id = "pack_${System.currentTimeMillis()}_${fairRandom.nextInt(10000)}",
+                            category = category,
+                            prompt = parts[0].trim(),
+                            answerOrHint = parts.getOrNull(1)?.trim()?.ifBlank { null },
+                            isAdult18Plus = sc.isAdult18Plus
+                        )
+                    }
+                if (parsed.isNotEmpty()) {
+                    val allCustom = customGamesStorage.appendCards(parsed)
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingGameRound = false,
+                            customOfflineGamesCount = allCustom.size,
+                            activeGameCard = parsed.first(),
+                            showGameAnswer = false,
+                            offlinePackStatus = "✅ Сохранено офлайн +${parsed.size} раундов (всего в запасе: ${allCustom.size})"
+                        )
+                    }
+                    return@launch
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isGeneratingGameRound = false,
+                    offlinePackStatus = "⚠️ Нет ответа от ИИ — проверьте подключение в ⚙️ Настройках"
+                )
+            }
+        }
+    }
+
+    // === Voice Battleship 5x5 ===
+
+    fun startNewBattleship() {
+        val fresh = VoiceBattleshipEngine.newGame()
+        _uiState.update { it.copy(battleship = fresh) }
+        speakAndLog(
+            text = fresh.lastCommentary,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+            postSfxId = null,
+            source = "Морской бой"
+        )
+    }
+
+    fun fireBattleshipAt(row: Int, col: Int) {
+        val next = VoiceBattleshipEngine.fireAtAi(_uiState.value.battleship, row, col)
+        _uiState.update { it.copy(battleship = next) }
+        val sfx = if (next.lastCommentary.contains("ПОПАЛ")) {
+            ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE
+        } else {
+            null
+        }
+        speakAndLog(
+            text = next.lastCommentary,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = sfx,
+            postSfxId = null,
+            source = "Морской бой"
+        )
     }
 
     fun speakActiveGameCard() {
@@ -564,6 +680,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun handleVoiceGameCommand(rawText: String, speakerName: String? = null): Boolean {
         val text = rawText.lowercase().trim()
         if (text.isEmpty()) return false
+
+        // Voice Battleship coordinate firing (e.g., "Б3", "А1", "Д5") when a match is active
+        if (_uiState.value.battleship.active && _uiState.value.battleship.winner == null) {
+            val coord = VoiceBattleshipEngine.parseCoordinate(text)
+            if (coord != null) {
+                fireBattleshipAt(coord.first, coord.second)
+                return true
+            }
+        }
 
         when {
             text.contains("два кубика") || text.contains("2 кубика") || text.contains("кубики") -> {
