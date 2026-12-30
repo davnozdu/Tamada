@@ -216,7 +216,10 @@ class MainActivity : ComponentActivity() {
                                     onBindTelegramChat = vm::bindTelegramChatToGuest,
                                     onRunBenchmark = vm::runNeuralBenchmark,
                                     onCheckUpdate = vm::checkForAppUpdate,
-                                    onInstallUpdate = vm::downloadAndInstallUpdate
+                                    onInstallUpdate = vm::downloadAndInstallUpdate,
+                                    onUpdatePlexUrl = vm::updatePlexServerUrl,
+                                    onUpdatePlexToken = vm::updatePlexToken,
+                                    onTestPlex = vm::testPlexConnection
                                 )
                             }
                         }

@@ -3,7 +3,9 @@ package ru.tamada.app.audio
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.MediaStore
 import android.view.KeyEvent
@@ -19,10 +21,36 @@ enum class CloudMusicService(
     val packageName: String?
 ) {
     SKAZ("🎵 Skaz (фон)", null),
+    PLEX("🟠 Plex (фон)", "com.plexapp.android"),
     YOUTUBE_MUSIC("▶️ YouTube Music", "com.google.android.apps.youtube.music"),
     SPOTIFY("🟢 Spotify", "com.spotify.music"),
     APPLE_MUSIC("🍎 Apple Music", "com.apple.android.music")
 }
+
+data class PlexConfig(
+    val serverUrl: String = "",
+    val token: String = ""
+)
+
+class PlexConfigStore(context: Context) {
+    private val prefs = context.getSharedPreferences("tamada_plex_config", Context.MODE_PRIVATE)
+    fun load(): PlexConfig = PlexConfig(
+        serverUrl = prefs.getString("server_url", "") ?: "",
+        token = prefs.getString("token", "") ?: ""
+    )
+    fun save(cfg: PlexConfig) {
+        prefs.edit()
+            .putString("server_url", cfg.serverUrl.trim().trimEnd('/'))
+            .putString("token", cfg.token.trim())
+            .apply()
+    }
+}
+
+data class PlexPlayResult(
+    val started: Boolean,
+    val trackTitle: String? = null,
+    val errorMessage: String? = null
+)
 
 data class CloudTrackInfo(
     val trackName: String,
@@ -39,6 +67,131 @@ data class CloudTrackInfo(
  * and deep-links, plus universal MediaSession pause when a guest takes the floor.
  */
 class CloudMusicDispatcher(private val context: Context) {
+
+    private var plexPlayer: MediaPlayer? = null
+
+    suspend fun testPlexServer(serverUrl: String, token: String): Result<String> = withContext(Dispatchers.IO) {
+        val base = serverUrl.trim().trimEnd('/')
+        val tok = token.trim()
+        if (base.isBlank() || tok.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Укажите URL сервера Plex и X-Plex-Token"))
+        }
+        runCatching {
+            val url = URL("$base/library/sections?X-Plex-Token=${URLEncoder.encode(tok, "UTF-8")}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) {
+                val code = conn.responseCode
+                conn.disconnect()
+                error("Plex HTTP $code")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            val container = JSONObject(body).optJSONObject("MediaContainer")
+            val dirs = container?.optJSONArray("Directory")
+            var musicLibs = 0
+            if (dirs != null) {
+                for (i in 0 until dirs.length()) {
+                    if (dirs.optJSONObject(i)?.optString("type") == "artist") musicLibs++
+                }
+            }
+            val title = container?.optString("title1", "Plex Server") ?: "Plex Server"
+            "✅ Подключено к «$title» (музыкальных библиотек: $musicLibs)"
+        }
+    }
+
+    /**
+     * Searches the user's personal Plex Media Server for a matching audio track (type=10)
+     * and streams it 100% in the background via Android MediaPlayer (zero screen activation!).
+     */
+    suspend fun searchAndPlayPlexInBackground(
+        serverUrl: String,
+        token: String,
+        query: String,
+        volume: Float = 0.65f
+    ): PlexPlayResult = withContext(Dispatchers.IO) {
+        val base = serverUrl.trim().trimEnd('/')
+        val tok = token.trim()
+        if (base.isBlank() || tok.isBlank()) {
+            return@withContext PlexPlayResult(false, errorMessage = "Настройте Plex URL и токен в ⚙️ Настройках")
+        }
+        runCatching {
+            val encodedQ = URLEncoder.encode(query.trim(), "UTF-8")
+            val encodedTok = URLEncoder.encode(tok, "UTF-8")
+            val searchUrl = URL("$base/search?query=$encodedQ&type=10&X-Plex-Token=$encodedTok")
+            val conn = (searchUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) {
+                val code = conn.responseCode
+                conn.disconnect()
+                return@runCatching PlexPlayResult(false, errorMessage = "Plex HTTP $code")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+
+            val metadata = JSONObject(body)
+                .optJSONObject("MediaContainer")
+                ?.optJSONArray("Metadata")
+            if (metadata == null || metadata.length() == 0) {
+                return@runCatching PlexPlayResult(false, errorMessage = "Трек «$query» не найден в вашей библиотеке Plex")
+            }
+            val trackObj = metadata.getJSONObject(0)
+            val title = trackObj.optString("title", query)
+            val artist = trackObj.optString("grandparentTitle", "").ifBlank {
+                trackObj.optString("originalTitle", "")
+            }
+            val partKey = trackObj.optJSONArray("Media")
+                ?.optJSONObject(0)
+                ?.optJSONArray("Part")
+                ?.optJSONObject(0)
+                ?.optString("key", "")
+                .orEmpty()
+            if (partKey.isBlank()) {
+                return@runCatching PlexPlayResult(false, errorMessage = "Не удалось получить аудиопоток Plex")
+            }
+
+            val streamUrl = "$base$partKey?X-Plex-Token=$encodedTok"
+            stopPlexBackground()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                setDataSource(streamUrl)
+                setVolume(volume.coerceIn(0.05f, 1f), volume.coerceIn(0.05f, 1f))
+                prepare()
+                start()
+            }
+            plexPlayer = mp
+            val fullTitle = if (artist.isNotBlank()) "$artist — $title" else title
+            PlexPlayResult(started = true, trackTitle = fullTitle)
+        }.getOrElse { e ->
+            PlexPlayResult(false, errorMessage = e.message ?: "Ошибка воспроизведения Plex")
+        }
+    }
+
+    fun setPlexBackgroundVolume(volume: Float) {
+        val v = volume.coerceIn(0.05f, 1f)
+        runCatching { plexPlayer?.setVolume(v, v) }
+    }
+
+    fun stopPlexBackground() {
+        runCatching {
+            plexPlayer?.stop()
+            plexPlayer?.release()
+        }
+        plexPlayer = null
+    }
 
     /**
      * Resolves a guest's free-form song request into a real cloud catalog track
@@ -104,7 +257,7 @@ class CloudMusicDispatcher(private val context: Context) {
             CloudMusicService.YOUTUBE_MUSIC -> "https://music.youtube.com/search?q=$encoded"
             CloudMusicService.SPOTIFY -> "https://open.spotify.com/search/$encoded"
             CloudMusicService.APPLE_MUSIC -> track?.appleUrl ?: "https://music.apple.com/search?term=$encoded"
-            CloudMusicService.SKAZ -> return false
+            CloudMusicService.SKAZ, CloudMusicService.PLEX -> return false
         }
         val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUri)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

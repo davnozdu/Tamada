@@ -63,7 +63,10 @@ fun AppSettingsScreen(
     onBindTelegramChat: (TelegramDiscoveredChat) -> Unit,
     onRunBenchmark: () -> Unit,
     onCheckUpdate: () -> Unit,
-    onInstallUpdate: () -> Unit
+    onInstallUpdate: () -> Unit,
+    onUpdatePlexUrl: (String) -> Unit,
+    onUpdatePlexToken: (String) -> Unit,
+    onTestPlex: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -334,7 +337,44 @@ fun AppSettingsScreen(
             }
         }
 
-        // 5. GitHub Releases Auto-Update
+        // 5. Plex Media Server (personal cloud music played 100% in background!)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("🟠 Plex Media Server (своя музыка в фоне)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Подключите свой сервер Plex — Тамада будет искать треки по вашей коллекции и играть их 100% в фоне без включения экрана.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = state.plexServerUrl,
+                    onValueChange = onUpdatePlexUrl,
+                    label = { Text("URL сервера (например, http://192.168.1.50:32400)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = state.plexToken,
+                    onValueChange = onUpdatePlexToken,
+                    label = { Text("X-Plex-Token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = onTestPlex,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("🔍 Проверить подключение к Plex")
+                }
+                state.plexStatus?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        // 6. GitHub Releases Auto-Update
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)

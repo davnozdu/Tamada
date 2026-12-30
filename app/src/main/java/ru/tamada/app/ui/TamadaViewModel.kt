@@ -22,6 +22,8 @@ import ru.tamada.app.audio.CloudMusicDispatcher
 import ru.tamada.app.audio.CloudMusicService
 import ru.tamada.app.audio.CloudTrackInfo
 import ru.tamada.app.audio.LocalAudioAnalyzer
+import ru.tamada.app.audio.PlexConfig
+import ru.tamada.app.audio.PlexConfigStore
 import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.AnswerVerdict
 import ru.tamada.app.domain.BattleshipState
@@ -165,6 +167,9 @@ data class TamadaUiState(
     val cloudMusicService: CloudMusicService = CloudMusicService.YOUTUBE_MUSIC,
     val musicTimeoutPolicy: MusicApprovalTimeoutPolicy = MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S,
     val danceLimitMinutes: Int = 15,
+    val plexServerUrl: String = "",
+    val plexToken: String = "",
+    val plexStatus: String? = null,
     val extrasStatus: String? = null
 )
 
@@ -183,6 +188,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val knowledgeSources = KnowledgeSourceManager(appContext)
     private val autoPhotographer = AutoPhotographer(appContext)
     private val cloudMusic = CloudMusicDispatcher(appContext)
+    private val plexConfigStore = PlexConfigStore(appContext)
     private var lastAutoVolumeAdjustMs: Long = 0L
     private val autoProcessingMusicIds = mutableSetOf<Int>()
     private val lastMusicRequestByChatMs = mutableMapOf<String, Long>()
@@ -219,7 +225,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             llmConfig = llmConfigStore.load(),
             chatGptSubSignedIn = chatGptSubClient.isSignedIn(),
             chatGptSubEmail = chatGptSubClient.accountEmail(),
-            telegramConfig = telegramConfigStore.load()
+            telegramConfig = telegramConfigStore.load(),
+            plexServerUrl = plexConfigStore.load().serverUrl,
+            plexToken = plexConfigStore.load().token
         )
     }
 
@@ -404,6 +412,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         skazClient.stop()
         if (_uiState.value.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.10f)
+            cloudMusic.setPlexBackgroundVolume(0.10f)
         }
         val state = _uiState.value
         val matchedGuest = state.guests.firstOrNull { it.name.equals(guestName, ignoreCase = true) }
@@ -450,6 +459,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (stateNow.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.55f)
+            cloudMusic.setPlexBackgroundVolume(0.65f)
         }
         _uiState.update { state ->
             state.copy(
@@ -504,6 +514,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val playing = _uiState.value.isMusicPlaying
         if (playing) {
             skazClient.stopBackgroundMusic()
+            cloudMusic.stopPlexBackground()
+            cloudMusic.pauseExternalCloudPlayer()
             _uiState.update { it.copy(isMusicPlaying = false) }
         } else {
             val sc = _uiState.value.plan.scenario
@@ -3085,6 +3097,33 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updatePlexServerUrl(url: String) {
+        val next = PlexConfig(url, _uiState.value.plexToken)
+        plexConfigStore.save(next)
+        _uiState.update { it.copy(plexServerUrl = url) }
+    }
+
+    fun updatePlexToken(token: String) {
+        val next = PlexConfig(_uiState.value.plexServerUrl, token)
+        plexConfigStore.save(next)
+        _uiState.update { it.copy(plexToken = token) }
+    }
+
+    fun testPlexConnection() {
+        val url = _uiState.value.plexServerUrl
+        val tok = _uiState.value.plexToken
+        viewModelScope.launch {
+            _uiState.update { it.copy(plexStatus = "Проверяем Plex...") }
+            val res = cloudMusic.testPlexServer(url, tok)
+            _uiState.update {
+                it.copy(
+                    plexStatus = res.getOrElse { e -> "⚠️ ${e.message}" },
+                    cloudMusicService = if (res.isSuccess) CloudMusicService.PLEX else it.cloudMusicService
+                )
+            }
+        }
+    }
+
     fun approveMusicRequest(requestId: Int, byAiCensor: Boolean = false) {
         val req = _uiState.value.pendingMusicRequests.firstOrNull { it.id == requestId } ?: return
         val service = _uiState.value.cloudMusicService
@@ -3096,6 +3135,36 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         danceStartedAtMs = System.currentTimeMillis()
+        val approverWord = if (byAiCensor) "одобрена ИИ-цензором" else "одобрена"
+
+        if (service == CloudMusicService.PLEX) {
+            val plexUrl = _uiState.value.plexServerUrl
+            val plexTok = _uiState.value.plexToken
+            viewModelScope.launch {
+                val res = cloudMusic.searchAndPlayPlexInBackground(
+                    serverUrl = plexUrl,
+                    token = plexTok,
+                    query = req.resolvedTrackTitle ?: req.requestLabel,
+                    volume = req.volume
+                )
+                if (res.started) {
+                    val playedTitle = res.trackTitle ?: req.requestLabel
+                    _uiState.update { it.copy(extrasStatus = "🟠 Plex играет в фоне: $playedTitle") }
+                    speakAndLog(
+                        text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаю из вашей коллекции Plex: $playedTitle.",
+                        voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                        preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+                        postSfxId = null,
+                        source = "Plex (в фоне)"
+                    )
+                } else {
+                    skazClient.playBackgroundMusic(req.skazMood, req.volume)
+                    _uiState.update { it.copy(extrasStatus = "🟠 Plex: ${res.errorMessage} — включили фон Skaz") }
+                }
+            }
+            return
+        }
+
         val trackInfo = req.resolvedTrackTitle?.let { title ->
             val parts = title.split(" — ")
             CloudTrackInfo(
@@ -3113,7 +3182,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (!launchedCloud) {
             skazClient.playBackgroundMusic(req.skazMood, req.volume)
         }
-        val approverWord = if (byAiCensor) "одобрена ИИ-цензором" else "одобрена"
         speakAndLog(
             text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаем: ${req.requestLabel}.",
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -3230,6 +3298,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (elapsedMin >= st.danceLimitMinutes) {
             danceStartedAtMs = 0L
             skazClient.stopBackgroundMusic()
+            cloudMusic.stopPlexBackground()
             cloudMusic.pauseExternalCloudPlayer()
             _uiState.update {
                 it.copy(
@@ -3530,6 +3599,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         skazClient.stop()
         if (_uiState.value.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.10f)
+            cloudMusic.setPlexBackgroundVolume(0.10f)
         }
         _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(clean)) }
         speakAndLog(
@@ -3768,6 +3838,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         remoteServer.stop()
         bluetoothServer.stop()
         localAudioAnalyzer.stop()
+        cloudMusic.stopPlexBackground()
         runCatching { mediaRecorder?.release() }
         rayaClient.disconnect()
         skazClient.disconnect()
