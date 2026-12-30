@@ -764,8 +764,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         persistActiveEvent()
     }
 
-    fun createNewEvent() {
-        val newCard = EventCard(title = "Новое мероприятие ${(_uiState.value.savedEvents.size + 1)}")
+    fun createNewEvent(customTitle: String? = null) {
+        val title = customTitle?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Новое мероприятие ${(_uiState.value.savedEvents.size + 1)}"
+        val newCard = EventCard(title = title)
         eventStorage.saveEvent(newCard)
         _uiState.update {
             it.copy(
@@ -776,6 +778,43 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 savedEvents = eventStorage.loadAllEvents(),
                 eventStatusMessage = "✅ Создана новая карточка «${newCard.title}»"
             )
+        }
+    }
+
+    fun deleteEvent(eventId: String) {
+        eventStorage.deleteEvent(eventId)
+        val remaining = eventStorage.loadAllEvents()
+        val fallback = remaining.firstOrNull() ?: EventCard().also { eventStorage.saveEvent(it) }
+        val finalEvents = eventStorage.loadAllEvents()
+        _uiState.update {
+            it.copy(
+                activeEventId = fallback.id,
+                eventTitle = fallback.title,
+                plan = fallback.plan,
+                guests = fallback.guests,
+                savedEvents = finalEvents,
+                eventStatusMessage = "🗑 Мероприятие удалено"
+            )
+        }
+    }
+
+    fun exportEventJson(card: EventCard) {
+        runCatching {
+            val file = eventStorage.exportEventToFile(card)
+            val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Карточка мероприятия: ${card.title}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(
+                Intent.createChooser(shareIntent, "Экспорт карточки мероприятия").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            _uiState.update { it.copy(eventStatusMessage = "📤 Карточка экспортирована: ${file.name}") }
+        }.onFailure { err ->
+            _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка экспорта: ${err.message}") }
         }
     }
 
