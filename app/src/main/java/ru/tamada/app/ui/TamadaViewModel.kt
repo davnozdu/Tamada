@@ -1557,7 +1557,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 telegramClient.sendMessage(token, groupId, prompt, withPartyKeyboard = true)
             } else {
                 _uiState.value.guests.filter { it.isPresent && it.telegramChatId != null }.forEach { g ->
-                    telegramClient.sendMessage(token, g.telegramChatId!!, prompt, withPartyKeyboard = true)
+                    g.telegramChatId?.let { cid ->
+                        telegramClient.sendMessage(token, cid, prompt, withPartyKeyboard = true)
+                    }
                 }
             }
         }
@@ -1774,12 +1776,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
             val roleLabel = if (djs.isNotEmpty()) "🎧 Диджею" else "👑 Модератору"
             musicApprovers.forEach { approver ->
-                telegramClient.sendMessage(
-                    token,
-                    approver.telegramChatId!!,
-                    "$roleLabel — заявка на музыку #${req.id} от $name:\n«$displayLabel»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
-                    withPartyKeyboard = true
-                )
+                approver.telegramChatId?.let { cid ->
+                    telegramClient.sendMessage(
+                        token,
+                        cid,
+                        "$roleLabel — заявка на музыку #${req.id} от $name:\n«$displayLabel»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
+                        withPartyKeyboard = true
+                    )
+                }
             }
             return true
         }
@@ -1952,7 +1956,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 mods.size == 1 -> {
                     val m = mods.first()
-                    pendingPrivateQuestionTarget[upd.chatId] = m.telegramChatId!!
+                    val mChatId = m.telegramChatId ?: "HOST_SCREEN"
+                    pendingPrivateQuestionTarget[upd.chatId] = mChatId
                     telegramClient.sendMessage(
                         token,
                         upd.chatId,
@@ -2036,7 +2041,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             "Чтобы ответить в личку, напишите:\n/reply $guestName ваш ответ"
 
         recipients.forEach { m ->
-            telegramClient.sendMessage(token, m.telegramChatId!!, modAlert, withPartyKeyboard = true)
+            m.telegramChatId?.let { cid ->
+                telegramClient.sendMessage(token, cid, modAlert, withPartyKeyboard = true)
+            }
         }
 
         val targetLabel = when {
@@ -2239,12 +2246,28 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectEvent(event: EventCard) {
         eventStorage.setActiveEventId(event.id)
-        _uiState.update {
-            it.copy(
+        val presentNames = event.guests.filter { it.isPresent }.map { it.name }
+        val photoCount = autoPhotographer.listPhotos(event.id).size
+        _uiState.update { st ->
+            st.copy(
                 activeEventId = event.id,
                 eventTitle = event.title,
                 plan = event.plan,
                 guests = event.guests,
+                capturedPhotosCount = photoCount,
+                secretMissions = emptyMap(),
+                pendingMusicRequests = emptyList(),
+                reminders = emptyList(),
+                floorState = FloorState.Idle,
+                isRecordingToastVideo = false,
+                scoreboard = st.scoreboard.copy(
+                    players = buildPlayerList(st.scoreboard.playerCount, presentNames),
+                    currentPlayerIndex = 0,
+                    playerScores = emptyMap(),
+                    teamScore = 0,
+                    phoneScore = 0,
+                    roundsPlayed = 0
+                ),
                 eventStatusMessage = "📂 Открыта карточка «${event.title}»"
             )
         }
@@ -3059,12 +3082,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
                         viewModelScope.launch {
                             mods.forEach { m ->
-                                telegramClient.sendMessage(
-                                    token,
-                                    m.telegramChatId!!,
-                                    "⏰ Тихое напоминание организатору (${r.formattedTime()}):\n${r.title}\n(Гости этого не слышали!)",
-                                    withPartyKeyboard = true
-                                )
+                                m.telegramChatId?.let { cid ->
+                                    telegramClient.sendMessage(
+                                        token,
+                                        cid,
+                                        "⏰ Тихое напоминание организатору (${r.formattedTime()}):\n${r.title}\n(Гости этого не слышали!)",
+                                        withPartyKeyboard = true
+                                    )
+                                }
                             }
                         }
                     }

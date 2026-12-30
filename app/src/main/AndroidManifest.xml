@@ -15,7 +15,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="ru.tamada.permission.IPC_ACCESS" />
 
-    <!-- Android 11+ package visibility for discovering Skaz and Raya AIDL services -->
+    <!-- Android 11+ package visibility for Skaz, Raya, Cloud Music players, and Speech Recognition -->
     <queries>
         <intent>
             <action android:name="ru.tamada.ipc.ACTION_SKAZ_SERVICE" />
@@ -23,6 +23,16 @@
         <intent>
             <action android:name="ru.tamada.ipc.ACTION_RAYA_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.apple.android.music" />
+        <package android:name="com.plexapp.android" />
     </queries>
 
     <application

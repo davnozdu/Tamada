@@ -154,7 +154,6 @@ class CloudMusicDispatcher(private val context: Context) {
             }
 
             val streamUrl = "$base$partKey?X-Plex-Token=$encodedTok"
-            stopPlexBackground()
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -164,10 +163,11 @@ class CloudMusicDispatcher(private val context: Context) {
                 )
                 setDataSource(streamUrl)
                 setVolume(volume.coerceIn(0.05f, 1f), volume.coerceIn(0.05f, 1f))
+                setOnCompletionListener { stopPlexBackground() }
                 prepare()
                 start()
             }
-            plexPlayer = mp
+            replacePlexPlayer(mp)
             val yearSuffix = if (year > 1900) " ($year)" else ""
             val fullTitle = if (artist.isNotBlank()) "$artist — $title$yearSuffix" else "$title$yearSuffix"
             PlexPlayResult(started = true, trackTitle = fullTitle)
@@ -273,11 +273,22 @@ class CloudMusicDispatcher(private val context: Context) {
         }.getOrNull()
     }
 
+    @Synchronized
+    private fun replacePlexPlayer(newPlayer: MediaPlayer) {
+        runCatching {
+            plexPlayer?.stop()
+            plexPlayer?.release()
+        }
+        plexPlayer = newPlayer
+    }
+
+    @Synchronized
     fun setPlexBackgroundVolume(volume: Float) {
         val v = volume.coerceIn(0.05f, 1f)
         runCatching { plexPlayer?.setVolume(v, v) }
     }
 
+    @Synchronized
     fun stopPlexBackground() {
         runCatching {
             plexPlayer?.stop()
