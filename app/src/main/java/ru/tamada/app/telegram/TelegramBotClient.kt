@@ -3,6 +3,7 @@ package ru.tamada.app.telegram
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
@@ -212,7 +213,12 @@ class TelegramBotClient {
             }
         }
 
-    suspend fun sendMessage(botToken: String, chatId: String, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun sendMessage(
+        botToken: String,
+        chatId: String,
+        text: String,
+        withPartyKeyboard: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val token = botToken.trim()
         if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Не задан токен бота"))
         if (chatId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Не указан chat_id гостя"))
@@ -220,6 +226,9 @@ class TelegramBotClient {
             val body = JSONObject().apply {
                 put("chat_id", chatId.trim())
                 put("text", text)
+                if (withPartyKeyboard) {
+                    put("reply_markup", buildPartyReplyKeyboard())
+                }
             }
             val raw = postJson("https://api.telegram.org/bot$token/sendMessage", body.toString())
             val json = JSONObject(raw)
@@ -227,6 +236,73 @@ class TelegramBotClient {
                 error(json.optString("description", "Не удалось отправить сообщение"))
             }
         }
+    }
+
+    /**
+     * Sends Telegram's native 3D animated dice (🎲 / 🎯 / 🎳 / 🎰) and returns the fair
+     * server-generated roll value (1..6 for 🎲). Zero external server required!
+     */
+    suspend fun sendAnimatedDice(
+        botToken: String,
+        chatId: String,
+        emoji: String = "🎲"
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val token = botToken.trim()
+        if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Не задан токен бота"))
+        runCatching {
+            val body = JSONObject().apply {
+                put("chat_id", chatId.trim())
+                put("emoji", emoji)
+                put("reply_markup", buildPartyReplyKeyboard())
+            }
+            val raw = postJson("https://api.telegram.org/bot$token/sendDice", body.toString())
+            val json = JSONObject(raw)
+            if (!json.optBoolean("ok", false)) {
+                error(json.optString("description", "Не удалось бросить анимированный кубик"))
+            }
+            json.getJSONObject("result").getJSONObject("dice").getInt("value")
+        }
+    }
+
+    /**
+     * Registers clean Russian bot menu commands directly from the phone.
+     */
+    suspend fun setRussianBotMenu(botToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val token = botToken.trim()
+        if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Не задан токен бота"))
+        runCatching {
+            val cmds = JSONArray().apply {
+                put(JSONObject().put("command", "start").put("description", "🎉 Подключиться к празднику и открыть кнопки"))
+                put(JSONObject().put("command", "dice").put("description", "🎲 Бросить анимированный кубик"))
+                put(JSONObject().put("command", "coin").put("description", "🪙 Подбросить монетку (Орёл / Решка)"))
+                put(JSONObject().put("command", "toast").put("description", "🥂 Взять слово и сказать тост"))
+            }
+            val body = JSONObject().put("commands", cmds).toString()
+            postJson("https://api.telegram.org/bot$token/setMyCommands", body)
+            Unit
+        }
+    }
+
+    private fun buildPartyReplyKeyboard(): JSONObject = JSONObject().apply {
+        put("resize_keyboard", true)
+        put("is_persistent", true)
+        put("keyboard", JSONArray().apply {
+            put(JSONArray().apply {
+                put(JSONObject().put("text", BTN_DICE))
+                put(JSONObject().put("text", BTN_COIN))
+            })
+            put(JSONArray().apply {
+                put(JSONObject().put("text", BTN_TOAST))
+                put(JSONObject().put("text", BTN_GAME))
+            })
+        })
+    }
+
+    companion object {
+        const val BTN_DICE = "🎲 Бросить кубик"
+        const val BTN_COIN = "🪙 Монетка"
+        const val BTN_TOAST = "🥂 Хочу сказать тост!"
+        const val BTN_GAME = "🎭 Новая игра"
     }
 
     private fun getRequest(urlStr: String): String {

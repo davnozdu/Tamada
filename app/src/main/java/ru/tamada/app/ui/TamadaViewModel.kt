@@ -654,13 +654,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isBusyTelegram = true, telegramStatus = "Проверяем бота...") }
             val res = telegramClient.getMe(token)
             res.onSuccess { username ->
+                telegramClient.setRussianBotMenu(token)
                 val updated = _uiState.value.telegramConfig.copy(botUsername = username)
                 telegramConfigStore.save(updated)
                 _uiState.update {
                     it.copy(
                         isBusyTelegram = false,
                         telegramConfig = updated,
-                        telegramStatus = "✅ Бот $username готов! Попросите гостей нажать /start"
+                        telegramStatus = "✅ Бот $username готов (меню и кнопки настроены)! Пусть гости нажмут /start"
                     )
                 }
             }.onFailure { err ->
@@ -813,9 +814,18 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        telegramOnboardingJob?.cancel()
+        ensureTelegramBotPollingIfConfigured()
+    }
+
+    private fun ensureTelegramBotPollingIfConfigured() {
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isEmpty()) return
+        if (telegramOnboardingJob?.isActive == true) return
         telegramOnboardingJob = viewModelScope.launch {
-            while (_uiState.value.isTelegramOnboardingActive || _uiState.value.telegramLotteryActive) {
+            while (_uiState.value.isTelegramOnboardingActive ||
+                _uiState.value.telegramLotteryActive ||
+                _uiState.value.isLive
+            ) {
                 val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
                 res.onSuccess { updates ->
                     for (upd in updates) {
@@ -828,7 +838,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                delay(3000L)
+                delay(2800L)
             }
         }
     }
@@ -843,44 +853,25 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 telegramLotteryActive = true,
                 telegramDiceRolls = emptyMap(),
-                telegramStatus = "🎲 Жребий запущен! Ждём броски 🎲 или /dice в Telegram..."
+                telegramStatus = "🎲 Жребий запущен! Ждём нажатий «🎲 Бросить кубик» в Telegram..."
             )
         }
-        // Start polling loop if not running yet
-        if (telegramOnboardingJob?.isActive != true) {
-            telegramOnboardingJob = viewModelScope.launch {
-                while (_uiState.value.isTelegramOnboardingActive || _uiState.value.telegramLotteryActive) {
-                    val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
-                    res.onSuccess { updates ->
-                        for (upd in updates) {
-                            if (upd.updateId > lastTelegramUpdateId) {
-                                lastTelegramUpdateId = upd.updateId
-                            }
-                            if (handleTelegramGameCommands(token, upd)) continue
-                            if (!upd.isGroup && _uiState.value.isTelegramOnboardingActive) {
-                                handleTelegramOnboardingUpdate(token, upd)
-                            }
-                        }
-                    }
-                    delay(3000L)
-                }
-            }
-        }
+        ensureTelegramBotPollingIfConfigured()
 
-        // Notify group or all Telegram-connected guests
+        // Notify group or all Telegram-connected guests with visual reply keyboard!
         viewModelScope.launch {
-            val prompt = "🎲 Внимание, честный жребий от Тамады!\nОтправьте сюда кубик 🎲 или команду /dice — у кого выпадет меньше всех, тот и идёт (например, в магазин)!"
+            val prompt = "🎲 Внимание, честный жребий от Тамады!\nНажмите кнопку «🎲 Бросить кубик» ниже — у кого выпадет меньше всех, тот и выбран!"
             val groupId = _uiState.value.telegramConfig.groupChatId
             if (!groupId.isNullOrBlank()) {
-                telegramClient.sendMessage(token, groupId, prompt)
+                telegramClient.sendMessage(token, groupId, prompt, withPartyKeyboard = true)
             } else {
                 _uiState.value.guests.filter { it.isPresent && it.telegramChatId != null }.forEach { g ->
-                    telegramClient.sendMessage(token, g.telegramChatId!!, prompt)
+                    telegramClient.sendMessage(token, g.telegramChatId!!, prompt, withPartyKeyboard = true)
                 }
             }
         }
         speakAndLog(
-            text = "Объявляю честный жребий в Telegram! Бросайте кубик боту — у кого выпадет меньше всех, тому и идти!",
+            text = "Объявляю честный жребий в Telegram! Нажимайте кнопку «Бросить кубик» у бота — у кого выпадет меньше всех, тому и идти!",
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
             postSfxId = null,
@@ -934,9 +925,19 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val name = upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
         val txt = upd.text?.lowercase()?.trim().orEmpty()
 
-        // Native Telegram animated dice 🎲 or /dice command
-        if (upd.diceValue != null || txt.startsWith("/dice") || txt == "кубик" || txt == "кубики") {
-            val value = upd.diceValue ?: (fairRandom.nextInt(6) + 1)
+        // Native Telegram animated dice 🎲 or button "🎲 Бросить кубик" / /dice
+        if (upd.diceValue != null ||
+            txt == TelegramBotClient.BTN_DICE.lowercase() ||
+            txt.startsWith("/dice") ||
+            txt == "кубик" ||
+            txt == "кубики"
+        ) {
+            val value = upd.diceValue ?: run {
+                // Send native 3D animated dice in Telegram and get its fair value!
+                val animated = telegramClient.sendAnimatedDice(token, upd.chatId, "🎲")
+                delay(2800L) // let the 3D dice animation finish rolling in Telegram!
+                animated.getOrElse { fairRandom.nextInt(6) + 1 }
+            }
             val updatedRolls = _uiState.value.telegramDiceRolls.toMutableMap().apply { put(name, value) }
             _uiState.update {
                 it.copy(
@@ -945,13 +946,47 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             val board = updatedRolls.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key}: ${it.value}" }
-            telegramClient.sendMessage(token, upd.chatId, "🎲 $name: выпало $value!\nТекущий счёт: $board")
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🎲 $name: выпало $value!\n📊 Таблица: $board",
+                withPartyKeyboard = true
+            )
             return true
         }
 
-        if (txt.startsWith("/coin") || txt == "монетка") {
-            val side = if (fairRandom.nextBoolean()) "Орёл" else "Решка"
-            telegramClient.sendMessage(token, upd.chatId, "🪙 $name подбросил монетку: выпал(а) $side!")
+        if (txt == TelegramBotClient.BTN_COIN.lowercase() || txt.startsWith("/coin") || txt == "монетка") {
+            val side = if (fairRandom.nextBoolean()) "🦅 Орёл!" else "🪙 Решка!"
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🪙 $name подбросил монетку — выпало: $side",
+                withPartyKeyboard = true
+            )
+            return true
+        }
+
+        if (txt == TelegramBotClient.BTN_TOAST.lowercase() || txt.startsWith("/toast")) {
+            announceGuestWantsToast(name)
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🥂 Отлично, $name! Тамада уже объявил твой тост за столом — бери слово!",
+                withPartyKeyboard = true
+            )
+            return true
+        }
+
+        if (txt == TelegramBotClient.BTN_GAME.lowercase()) {
+            nextGameCard()
+            speakActiveGameCard()
+            val cardPrompt = _uiState.value.activeGameCard?.prompt ?: "Новая игра запущена!"
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🎭 Запустили игру за столом:\n$cardPrompt",
+                withPartyKeyboard = true
+            )
             return true
         }
         return false
@@ -979,9 +1014,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     "Чтобы я узнавал тебя за столом по лицу и голосу:\n" +
                     "1️⃣ Пришли сюда своё селфи 📸\n" +
                     "2️⃣ Запиши голосовое на ~10 секунд, прочитав вслух эту фразу:\n\n" +
-                    "«Привет, Тамада! Меня зовут $firstName, сегодня отличный праздничный вечер, я рад видеть всех друзей за этим столом и готов отлично провести время!» 🎤"
-                telegramClient.sendMessage(token, upd.chatId, welcome)
-                _uiState.update { it.copy(telegramStatus = "👋 $firstName подключился — отправили инструкцию") }
+                    "«Привет, Тамада! Меня зовут $firstName, сегодня отличный праздничный вечер, я рад видеть всех друзей за этим столом и готов отлично провести время!» 🎤\n\n" +
+                    "А кнопки ниже работают весь вечер — команды запоминать не нужно 👇"
+                telegramClient.sendMessage(token, upd.chatId, welcome, withPartyKeyboard = true)
+                _uiState.update { it.copy(telegramStatus = "👋 $firstName подключился — отправили кнопки и инструкцию") }
             }
 
             upd.photoFileId != null -> {
@@ -1790,6 +1826,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         rayaClient.startListening()
+        ensureTelegramBotPollingIfConfigured()
         localAudioAnalyzer.start(
             scope = viewModelScope,
             onMetrics = { audio ->
