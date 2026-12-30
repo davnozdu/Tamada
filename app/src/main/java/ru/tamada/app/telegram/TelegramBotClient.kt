@@ -27,7 +27,8 @@ data class TelegramIncomingUpdate(
     val isGroup: Boolean,
     val text: String?,
     val photoFileId: String?,
-    val voiceFileId: String?
+    val voiceFileId: String?,
+    val diceValue: Int? = null
 )
 
 data class TelegramConfig(
@@ -157,6 +158,8 @@ class TelegramBotClient {
                             } else null
 
                             val voiceFileId = msg.optJSONObject("voice")?.optString("file_id", "")?.ifBlank { null }
+                            val diceObj = msg.optJSONObject("dice")
+                            val diceVal = if (diceObj != null) diceObj.optInt("value", 0).takeIf { it > 0 } else null
 
                             add(
                                 TelegramIncomingUpdate(
@@ -167,7 +170,8 @@ class TelegramBotClient {
                                     isGroup = isGroup,
                                     text = text,
                                     photoFileId = photoFileId,
-                                    voiceFileId = voiceFileId
+                                    voiceFileId = voiceFileId,
+                                    diceValue = diceVal
                                 )
                             )
                         }

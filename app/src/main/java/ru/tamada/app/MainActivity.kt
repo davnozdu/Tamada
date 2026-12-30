@@ -330,7 +330,12 @@ class MainActivity : ComponentActivity() {
                                         onRevealAndSpeakAnswer = vm::revealAndSpeakGameAnswer,
                                         onGenerateAiRound = vm::generateAiGameRound,
                                         onStartDanceBreak = vm::startDanceBreak,
-                                        onSendSecretToGuest = vm::sendSecretGameCardToGuest
+                                        onSendSecretToGuest = vm::sendSecretGameCardToGuest,
+                                        onRollDice = vm::rollDice,
+                                        onFlipCoin = vm::flipCoin,
+                                        onSpokenGameAnswer = vm::submitSpokenGameAnswer,
+                                        onStartTelegramLottery = vm::startTelegramDiceLottery,
+                                        onFinishTelegramLottery = vm::finishTelegramDiceLottery
                                     )
                                 }
                                 composable(TamadaTab.LIVE.route) {

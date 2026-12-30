@@ -60,6 +60,7 @@ import ru.tamada.app.update.UpdateCheckResult
 import ru.tamada.app.vision.LocalNeuralVisionEngine
 import ru.tamada.app.vision.LocalVisionMetrics
 import java.io.File
+import java.security.SecureRandom
 
 sealed interface FloorState {
     data object Idle : FloorState
@@ -118,6 +119,8 @@ data class TamadaUiState(
     val discoveredTelegramChats: List<TelegramDiscoveredChat> = emptyList(),
     val isBusyTelegram: Boolean = false,
     val isTelegramOnboardingActive: Boolean = false,
+    val telegramLotteryActive: Boolean = false,
+    val telegramDiceRolls: Map<String, Int> = emptyMap(),
     val hostRemoteAddress: String? = null,
     val hostBluetoothActive: Boolean = false,
     val cameraZoomRatio: Float = 1f,
@@ -140,6 +143,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val appUpdater = AppUpdater(appContext)
     private val localAudioAnalyzer = LocalAudioAnalyzer()
     private val director = PartyDirector()
+    private val fairRandom = SecureRandom()
 
     private val _uiState = MutableStateFlow(loadInitialUiState())
 
@@ -261,6 +265,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun handleInteractiveTranscript(rawText: String, detectedSpeaker: String?) {
         val text = rawText.lowercase()
+        // Voice randomizer commands work anytime in live or games mode!
+        if (handleVoiceGameCommand(text, detectedSpeaker)) return
+
         when (val fl = _uiState.value.floorState) {
             is FloorState.AskingOpenFloor -> {
                 if (text.contains("я ") || text.contains("хочу") || text.contains("тост") || text.contains("подар")) {
@@ -500,6 +507,120 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun rollDice(count: Int = 1) {
+        val n = count.coerceIn(1, 2)
+        skazClient.playSfxByQuery("rolling dice on wooden table", 0.9f)
+        val line = if (n == 1) {
+            val d = fairRandom.nextInt(6) + 1
+            "Бросаю кубик... Честно выпало $d!"
+        } else {
+            val d1 = fairRandom.nextInt(6) + 1
+            val d2 = fairRandom.nextInt(6) + 1
+            val sum = d1 + d2
+            if (d1 == d2) {
+                "Бросаю два кубика... Ого, дубль! Выпали две $d1, в сумме $sum!"
+            } else {
+                "Бросаю два кубика... Выпало $d1 и $d2, в сумме $sum!"
+            }
+        }
+        speakAndLog(
+            text = line,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            postSfxId = null,
+            source = "Честный бросок"
+        )
+    }
+
+    fun flipCoin() {
+        skazClient.playSfxByQuery("coin flip spin metallic", 0.9f)
+        val heads = fairRandom.nextBoolean()
+        val line = if (heads) "Подбрасываю монетку... Выпал Орёл!" else "Подбрасываю монетку... Выпала Решка!"
+        speakAndLog(
+            text = line,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            postSfxId = null,
+            source = "Монетка"
+        )
+    }
+
+    /**
+     * Handles voice commands & spoken game answers (both from Raya STT and the Games mic button).
+     */
+    fun handleVoiceGameCommand(rawText: String, speakerName: String? = null): Boolean {
+        val text = rawText.lowercase().trim()
+        if (text.isEmpty()) return false
+
+        when {
+            text.contains("два кубика") || text.contains("2 кубика") || text.contains("кубики") -> {
+                rollDice(2)
+                return true
+            }
+            text.contains("кубик") || text.contains("кость") -> {
+                rollDice(1)
+                return true
+            }
+            text.contains("монет") || text.contains("орёл") || text.contains("орел") || text.contains("решк") -> {
+                flipCoin()
+                return true
+            }
+            text.contains("следующ") || text.contains("дальше") || text.contains("новый вопрос") -> {
+                nextGameCard()
+                speakActiveGameCard()
+                return true
+            }
+            text.contains("сдаюсь") || text.contains("какой ответ") || text.contains("скажи ответ") -> {
+                revealAndSpeakGameAnswer()
+                return true
+            }
+        }
+        return false
+    }
+
+    fun submitSpokenGameAnswer(spokenText: String) {
+        if (handleVoiceGameCommand(spokenText)) return
+        val card = _uiState.value.activeGameCard ?: return
+        val cfg = _uiState.value.llmConfig
+        _uiState.update { it.copy(showGameAnswer = true) }
+
+        viewModelScope.launch {
+            val sys = "Ты доброжелательный, весёлый голосовой ведущий игры «${card.category.titleRu}». " +
+                "Оцени устный ответ игрока за 1–2 живых предложения на русском: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ."
+            val usr = "Задание было: ${card.prompt}\n" +
+                "Эталонный ответ/подсказка: ${card.answerOrHint ?: "творческий ответ без жёсткого эталона"}\n" +
+                "Игрок ответил голосом: «$spokenText»."
+
+            val reply: String? = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 120)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+            }
+
+            val finalReply = reply ?: buildString {
+                append("Принято! Ты сказал: «$spokenText». ")
+                if (!card.answerOrHint.isNullOrBlank()) {
+                    append(card.answerOrHint)
+                } else {
+                    append("Отличный вариант — засчитано!")
+                }
+            }
+            speakAndLog(
+                text = finalReply,
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+                postSfxId = null,
+                source = "Голосовой ответ"
+            )
+        }
+    }
+
     fun startDanceBreak() {
         val dancers = _uiState.value.guests.filter { it.likesDancing }.map { it.name }
         val invite = if (dancers.isNotEmpty()) {
@@ -694,20 +815,146 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         telegramOnboardingJob?.cancel()
         telegramOnboardingJob = viewModelScope.launch {
-            while (_uiState.value.isTelegramOnboardingActive) {
+            while (_uiState.value.isTelegramOnboardingActive || _uiState.value.telegramLotteryActive) {
                 val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
                 res.onSuccess { updates ->
                     for (upd in updates) {
                         if (upd.updateId > lastTelegramUpdateId) {
                             lastTelegramUpdateId = upd.updateId
                         }
-                        if (upd.isGroup) continue
-                        handleTelegramOnboardingUpdate(token, upd)
+                        if (handleTelegramGameCommands(token, upd)) continue
+                        if (!upd.isGroup && _uiState.value.isTelegramOnboardingActive) {
+                            handleTelegramOnboardingUpdate(token, upd)
+                        }
                     }
                 }
-                delay(3500L)
+                delay(3000L)
             }
         }
+    }
+
+    fun startTelegramDiceLottery() {
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isEmpty()) {
+            _uiState.update { it.copy(telegramStatus = "❌ Сначала введите токен бота в ⚙️ Настройках") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                telegramLotteryActive = true,
+                telegramDiceRolls = emptyMap(),
+                telegramStatus = "🎲 Жребий запущен! Ждём броски 🎲 или /dice в Telegram..."
+            )
+        }
+        // Start polling loop if not running yet
+        if (telegramOnboardingJob?.isActive != true) {
+            telegramOnboardingJob = viewModelScope.launch {
+                while (_uiState.value.isTelegramOnboardingActive || _uiState.value.telegramLotteryActive) {
+                    val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
+                    res.onSuccess { updates ->
+                        for (upd in updates) {
+                            if (upd.updateId > lastTelegramUpdateId) {
+                                lastTelegramUpdateId = upd.updateId
+                            }
+                            if (handleTelegramGameCommands(token, upd)) continue
+                            if (!upd.isGroup && _uiState.value.isTelegramOnboardingActive) {
+                                handleTelegramOnboardingUpdate(token, upd)
+                            }
+                        }
+                    }
+                    delay(3000L)
+                }
+            }
+        }
+
+        // Notify group or all Telegram-connected guests
+        viewModelScope.launch {
+            val prompt = "🎲 Внимание, честный жребий от Тамады!\nОтправьте сюда кубик 🎲 или команду /dice — у кого выпадет меньше всех, тот и идёт (например, в магазин)!"
+            val groupId = _uiState.value.telegramConfig.groupChatId
+            if (!groupId.isNullOrBlank()) {
+                telegramClient.sendMessage(token, groupId, prompt)
+            } else {
+                _uiState.value.guests.filter { it.isPresent && it.telegramChatId != null }.forEach { g ->
+                    telegramClient.sendMessage(token, g.telegramChatId!!, prompt)
+                }
+            }
+        }
+        speakAndLog(
+            text = "Объявляю честный жребий в Telegram! Бросайте кубик боту — у кого выпадет меньше всех, тому и идти!",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            postSfxId = null,
+            source = "Жребий Telegram"
+        )
+    }
+
+    fun finishTelegramDiceLottery() {
+        val rolls = _uiState.value.telegramDiceRolls
+        if (rolls.isEmpty()) {
+            _uiState.update { it.copy(telegramLotteryActive = false, telegramStatus = "Никто ещё не бросил кубик") }
+            return
+        }
+        val minVal = rolls.values.min()
+        val losers = rolls.filterValues { it == minVal }.keys.toList()
+        val summary = rolls.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key}: ${it.value}" }
+        val announcement = if (losers.size == 1) {
+            "Итоги жребия! Меньше всех выпало у ${losers.first()} — всего $minVal! ${losers.first()}, жребий выбрал тебя! Все результаты: $summary."
+        } else {
+            "Ничья по минимуму ($minVal) у ${losers.joinToString(" и ")}! Перебросьте кубик между собой или идите вместе!"
+        }
+
+        _uiState.update {
+            it.copy(
+                telegramLotteryActive = false,
+                telegramStatus = "🏁 $announcement"
+            )
+        }
+
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        val groupId = _uiState.value.telegramConfig.groupChatId
+        if (token.isNotEmpty() && !groupId.isNullOrBlank()) {
+            viewModelScope.launch {
+                telegramClient.sendMessage(token, groupId, "🏁 $announcement")
+            }
+        }
+
+        speakAndLog(
+            text = announcement,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
+            source = "Итог жребия"
+        )
+    }
+
+    private suspend fun handleTelegramGameCommands(
+        token: String,
+        upd: ru.tamada.app.telegram.TelegramIncomingUpdate
+    ): Boolean {
+        val name = upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
+        val txt = upd.text?.lowercase()?.trim().orEmpty()
+
+        // Native Telegram animated dice 🎲 or /dice command
+        if (upd.diceValue != null || txt.startsWith("/dice") || txt == "кубик" || txt == "кубики") {
+            val value = upd.diceValue ?: (fairRandom.nextInt(6) + 1)
+            val updatedRolls = _uiState.value.telegramDiceRolls.toMutableMap().apply { put(name, value) }
+            _uiState.update {
+                it.copy(
+                    telegramDiceRolls = updatedRolls,
+                    telegramStatus = "🎲 $name выбросил $value (${updatedRolls.size} уч.)"
+                )
+            }
+            val board = updatedRolls.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key}: ${it.value}" }
+            telegramClient.sendMessage(token, upd.chatId, "🎲 $name: выпало $value!\nТекущий счёт: $board")
+            return true
+        }
+
+        if (txt.startsWith("/coin") || txt == "монетка") {
+            val side = if (fairRandom.nextBoolean()) "Орёл" else "Решка"
+            telegramClient.sendMessage(token, upd.chatId, "🪙 $name подбросил монетку: выпал(а) $side!")
+            return true
+        }
+        return false
     }
 
     private suspend fun handleTelegramOnboardingUpdate(

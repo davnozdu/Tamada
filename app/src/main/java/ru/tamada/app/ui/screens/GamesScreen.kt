@@ -1,5 +1,9 @@
 package ru.tamada.app.ui.screens
 
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,12 +50,25 @@ fun GamesScreen(
     onRevealAndSpeakAnswer: () -> Unit,
     onGenerateAiRound: () -> Unit,
     onStartDanceBreak: () -> Unit,
-    onSendSecretToGuest: (Guest) -> Unit
+    onSendSecretToGuest: (Guest) -> Unit,
+    onRollDice: (Int) -> Unit,
+    onFlipCoin: () -> Unit,
+    onSpokenGameAnswer: (String) -> Unit,
+    onStartTelegramLottery: () -> Unit,
+    onFinishTelegramLottery: () -> Unit
 ) {
     val selectedCategory = state.selectedGameCategory
     val card = state.activeGameCard
     var secretOverlayOpen by remember { mutableStateOf(false) }
     var secretRevealed by remember { mutableStateOf(false) }
+    val voiceGameLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            onSpokenGameAnswer(spoken)
+        }
+    }
 
     // Fullscreen "Secret Card" mode so one guest can peek without others seeing
     if (secretOverlayOpen && card != null) {
@@ -191,6 +208,20 @@ fun GamesScreen(
                         }
                     }
 
+                    Button(
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи ответ или команду («кинь кубики», «монетку», «дальше»)")
+                            }
+                            runCatching { voiceGameLauncher.launch(intent) }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("🎙 Ответить голосом / команда")
+                    }
+
                     if (!card.answerOrHint.isNullOrBlank()) {
                         OutlinedButton(
                             onClick = onRevealAndSpeakAnswer,
@@ -227,6 +258,50 @@ fun GamesScreen(
                     }
                     state.telegramStatus?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        // Fair voice dice & coin randomizer (SecureRandom + Skaz sound)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("🎲 Честный голосовой бросок (можно сказать «кинь кубики»)", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(onClick = { onRollDice(1) }, label = { Text("🎲 1 кубик (1–6)") })
+                    AssistChip(onClick = { onRollDice(2) }, label = { Text("🎲🎲 2 кубика (2–12)") })
+                    AssistChip(onClick = onFlipCoin, label = { Text("🪙 Орёл / Решка") })
+                }
+                if (!isSolo) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "✈️ Коллективный жребий в Telegram (кто в магазин?):",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onStartTelegramLottery,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (state.telegramLotteryActive) "🎲 Ждём броски..." else "🎲 Запустить жребий")
+                        }
+                        if (state.telegramDiceRolls.isNotEmpty()) {
+                            Button(onClick = onFinishTelegramLottery) {
+                                Text("🏁 Итог (${state.telegramDiceRolls.size})")
+                            }
+                        }
+                    }
+                    if (state.telegramDiceRolls.isNotEmpty()) {
+                        val board = state.telegramDiceRolls.entries
+                            .sortedByDescending { it.value }
+                            .joinToString(" • ") { "${it.key}: ${it.value}" }
+                        Text("Броски: $board", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
