@@ -105,7 +105,9 @@ fun LiveHostScreen(
     onCycleDanceLimit: () -> Unit,
     onToggleAutoVideo: (Boolean) -> Unit,
     onToastVideoSaved: (String) -> Unit,
-    onStartChildPoem: () -> Unit
+    onStartChildPoem: () -> Unit,
+    onCycleCloudMusic: () -> Unit,
+    onCycleMusicTimeout: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -479,6 +481,14 @@ fun LiveHostScreen(
                                         else "⏱ Танцы: без лимита"
                                     )
                                 }
+                            )
+                            AssistChip(
+                                onClick = onCycleCloudMusic,
+                                label = { Text(state.cloudMusicService.labelRu) }
+                            )
+                            AssistChip(
+                                onClick = onCycleMusicTimeout,
+                                label = { Text(state.musicTimeoutPolicy.labelRu) }
                             )
                         }
                         if (state.pendingMusicRequests.isNotEmpty()) {

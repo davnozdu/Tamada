@@ -32,6 +32,12 @@ enum class MusicRequestStyle(
     QUIET_LOUNGE("🌙 Сделать потише", "спокойный тихий фон", IpcConstants.MusicMoods.COZY_FESTIVE, 0.22f)
 }
 
+enum class MusicApprovalTimeoutPolicy(val labelRu: String) {
+    WAIT_MODERATOR("⏳ Ждать диджея"),
+    AI_CENSOR_APPROVE_60S("🤖 ИИ-цензор 60с"),
+    AUTO_REJECT_60S("❌ Авто-отказ 60с")
+}
+
 data class PendingMusicRequest(
     val id: Int,
     val guestName: String,
@@ -39,6 +45,9 @@ data class PendingMusicRequest(
     val requestLabel: String,
     val skazMood: String,
     val volume: Float,
+    val resolvedTrackTitle: String? = null,
+    val resolvedGenre: String? = null,
+    val appleUrl: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 

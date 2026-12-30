@@ -18,6 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import ru.tamada.app.audio.CloudMusicDispatcher
+import ru.tamada.app.audio.CloudMusicService
+import ru.tamada.app.audio.CloudTrackInfo
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.AnswerVerdict
@@ -32,6 +35,7 @@ import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.HostFeedItem
+import ru.tamada.app.domain.MusicApprovalTimeoutPolicy
 import ru.tamada.app.domain.MusicRequestStyle
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
@@ -158,6 +162,8 @@ data class TamadaUiState(
     val secretMissions: Map<String, String> = emptyMap(),
     val reminders: List<PartyReminder> = emptyList(),
     val pendingMusicRequests: List<PendingMusicRequest> = emptyList(),
+    val cloudMusicService: CloudMusicService = CloudMusicService.YOUTUBE_MUSIC,
+    val musicTimeoutPolicy: MusicApprovalTimeoutPolicy = MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S,
     val danceLimitMinutes: Int = 15,
     val extrasStatus: String? = null
 )
@@ -176,7 +182,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val customGamesStorage = CustomGamesStorage(appContext)
     private val knowledgeSources = KnowledgeSourceManager(appContext)
     private val autoPhotographer = AutoPhotographer(appContext)
+    private val cloudMusic = CloudMusicDispatcher(appContext)
     private var lastAutoVolumeAdjustMs: Long = 0L
+    private val autoProcessingMusicIds = mutableSetOf<Int>()
     private val lastMusicRequestByChatMs = mutableMapOf<String, Long>()
     private val pendingCustomMusicPromptChats = mutableSetOf<String>()
     private var nextMusicRequestId = 1
@@ -1717,28 +1725,34 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (requestedStyle != null || (pendingCustomMusicPromptChats.remove(upd.chatId) && !upd.text.isNullOrBlank() && !txt.startsWith("/") && txt != TelegramBotClient.BTN_CANCEL.lowercase())) {
             pendingCustomMusicPromptChats.remove(upd.chatId)
-            val label = requestedStyle?.titleRu ?: upd.text.orEmpty().trim().take(80)
-            val mood = requestedStyle?.skazMood ?: label
+            val rawLabel = requestedStyle?.titleRu ?: upd.text.orEmpty().trim().take(80)
+            // Look up real track metadata via free Cloud Search (iTunes Search API) for custom songs
+            val resolved = if (requestedStyle == null) cloudMusic.searchCloudTrack(rawLabel) else null
+            val displayLabel = resolved?.let { "${it.displayTitle()} (${it.genre})" } ?: rawLabel
+            val mood = requestedStyle?.skazMood ?: rawLabel
             val vol = requestedStyle?.defaultVolume ?: 0.65f
             val req = PendingMusicRequest(
                 id = nextMusicRequestId++,
                 guestName = name,
                 guestChatId = upd.chatId,
-                requestLabel = label,
+                requestLabel = displayLabel,
                 skazMood = mood,
-                volume = vol
+                volume = vol,
+                resolvedTrackTitle = resolved?.displayTitle(),
+                resolvedGenre = resolved?.genre,
+                appleUrl = resolved?.appleUrl
             )
             lastMusicRequestByChatMs[upd.chatId] = System.currentTimeMillis()
             _uiState.update {
                 it.copy(
                     pendingMusicRequests = it.pendingMusicRequests + req,
-                    extrasStatus = "🎵 Заявка #${req.id} от $name: «$label» (ждёт одобрения модератора)"
+                    extrasStatus = "🎵 Заявка #${req.id} от $name: «$displayLabel» (ждёт одобрения)"
                 )
             }
             telegramClient.sendMessage(
                 token,
                 upd.chatId,
-                "🎵 Заявка «$label» отправлена модератору на согласование! Как только одобрит — сразу включим.",
+                "🎵 Заявка «$displayLabel» отправлена на согласование! Как только одобрят — сразу включим.",
                 withPartyKeyboard = true
             )
             // Notify DJs first (if assigned), otherwise fall back to Moderators in Telegram!
@@ -1751,7 +1765,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 telegramClient.sendMessage(
                     token,
                     approver.telegramChatId!!,
-                    "$roleLabel — заявка на музыку #${req.id} от $name:\n«$label»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
+                    "$roleLabel — заявка на музыку #${req.id} от $name:\n«$displayLabel»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
                     withPartyKeyboard = true
                 )
             }
@@ -3047,25 +3061,65 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // === Moderated Music Queue & Dance Time Limit ===
+    // === Moderated Music Queue, Cloud Music Players & Dance Time Limit ===
 
-    fun approveMusicRequest(requestId: Int) {
+    fun cycleCloudMusicService() {
+        val entries = CloudMusicService.entries
+        _uiState.update { st ->
+            val next = entries[(entries.indexOf(st.cloudMusicService) + 1) % entries.size]
+            st.copy(
+                cloudMusicService = next,
+                extrasStatus = "🎵 Облачный плеер для заявок: ${next.labelRu}"
+            )
+        }
+    }
+
+    fun cycleMusicTimeoutPolicy() {
+        val entries = MusicApprovalTimeoutPolicy.entries
+        _uiState.update { st ->
+            val next = entries[(entries.indexOf(st.musicTimeoutPolicy) + 1) % entries.size]
+            st.copy(
+                musicTimeoutPolicy = next,
+                extrasStatus = "🛡️ Если нет ответа диджея: ${next.labelRu}"
+            )
+        }
+    }
+
+    fun approveMusicRequest(requestId: Int, byAiCensor: Boolean = false) {
         val req = _uiState.value.pendingMusicRequests.firstOrNull { it.id == requestId } ?: return
+        val service = _uiState.value.cloudMusicService
         _uiState.update {
             it.copy(
                 pendingMusicRequests = it.pendingMusicRequests.filterNot { r -> r.id == requestId },
                 isMusicPlaying = true,
-                extrasStatus = "✅ Включили заявку от ${req.guestName}: «${req.requestLabel}»"
+                extrasStatus = "✅ Включили заявку (${service.labelRu}) от ${req.guestName}: «${req.requestLabel}»"
             )
         }
         danceStartedAtMs = System.currentTimeMillis()
-        skazClient.playBackgroundMusic(req.skazMood, req.volume)
+        val trackInfo = req.resolvedTrackTitle?.let { title ->
+            val parts = title.split(" — ")
+            CloudTrackInfo(
+                trackName = parts.getOrNull(1) ?: title,
+                artistName = parts.getOrNull(0) ?: "",
+                genre = req.resolvedGenre ?: "Music",
+                appleUrl = req.appleUrl
+            )
+        }
+        val launchedCloud = if (service != CloudMusicService.SKAZ) {
+            cloudMusic.playInCloudService(service, req.requestLabel, trackInfo)
+        } else {
+            false
+        }
+        if (!launchedCloud) {
+            skazClient.playBackgroundMusic(req.skazMood, req.volume)
+        }
+        val approverWord = if (byAiCensor) "одобрена ИИ-цензором" else "одобрена"
         speakAndLog(
-            text = "Музыкальная заявка от ${req.guestName} одобрена! Включаем: ${req.requestLabel}.",
+            text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаем: ${req.requestLabel}.",
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
             postSfxId = null,
-            source = "Музыка (одобрено)"
+            source = "Музыка (${service.labelRu})"
         )
         val token = _uiState.value.telegramConfig.botToken.trim()
         if (token.isNotBlank()) {
@@ -3073,11 +3127,67 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 telegramClient.sendMessage(
                     token,
                     req.guestChatId,
-                    "✅ Модератор одобрил вашу заявку «${req.requestLabel}» — уже играет!",
+                    "✅ Заявка «${req.requestLabel}» $approverWord — включаем в ${service.labelRu}!",
                     withPartyKeyboard = true
                 )
             }
         }
+    }
+
+    private fun checkMusicApprovalTimeouts() {
+        val st = _uiState.value
+        val policy = st.musicTimeoutPolicy
+        if (policy == MusicApprovalTimeoutPolicy.WAIT_MODERATOR) return
+        val now = System.currentTimeMillis()
+        val expired = st.pendingMusicRequests.filter {
+            (now - it.createdAtMs) >= 60_000L && autoProcessingMusicIds.add(it.id)
+        }
+        if (expired.isEmpty()) return
+
+        expired.forEach { req ->
+            when (policy) {
+                MusicApprovalTimeoutPolicy.AUTO_REJECT_60S -> {
+                    rejectMusicRequest(req.id)
+                    autoProcessingMusicIds.remove(req.id)
+                }
+                MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S -> {
+                    viewModelScope.launch {
+                        try {
+                            val ok = evaluateMusicRequestWithAiCensor(req)
+                            if (ok) approveMusicRequest(req.id, byAiCensor = true)
+                            else rejectMusicRequest(req.id)
+                        } finally {
+                            autoProcessingMusicIds.remove(req.id)
+                        }
+                    }
+                }
+                MusicApprovalTimeoutPolicy.WAIT_MODERATOR -> Unit
+            }
+        }
+    }
+
+    private suspend fun evaluateMusicRequestWithAiCensor(req: PendingMusicRequest): Boolean {
+        val sc = _uiState.value.plan.scenario
+        val low = req.requestLabel.lowercase()
+        val bannedOffline = listOf("похорон", "траур", "funeral", "мат", "18+")
+        if (bannedOffline.any { low.contains(it) }) return false
+
+        val cfg = _uiState.value.llmConfig
+        val sys = "Ты диджей-цензор на празднике (${sc.occasion.titleRu}, 18+=${sc.isAdult18Plus}). " +
+            "Ответь СТРОГО одним словом: ALLOW (если песня/стиль уместны и не испортят настроение) или REJECT (если это троллинг, траурная музыка или неуместный контент)."
+        val usr = "Заявка гостя ${req.guestName}: «${req.requestLabel}»."
+        val reply: String? = when (cfg.provider) {
+            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+            LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
+                is LlmResult.Success -> res.text
+                is LlmResult.Error -> null
+            }
+            else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 20)) {
+                is LlmResult.Success -> res.text
+                is LlmResult.Error -> null
+            }
+        }
+        return reply?.contains("REJECT", ignoreCase = true) != true
     }
 
     fun rejectMusicRequest(requestId: Int) {
@@ -3120,6 +3230,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (elapsedMin >= st.danceLimitMinutes) {
             danceStartedAtMs = 0L
             skazClient.stopBackgroundMusic()
+            cloudMusic.pauseExternalCloudPlayer()
             _uiState.update {
                 it.copy(
                     isMusicPlaying = false,
@@ -3368,6 +3479,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
                 val nowMs = System.currentTimeMillis()
                 checkAndFireClockReminders()
+                checkMusicApprovalTimeouts()
                 checkDanceTimeLimit()
                 val decision = director.evaluateAutomaticTrigger(
                     plan = state.plan,

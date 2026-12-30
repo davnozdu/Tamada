@@ -390,12 +390,14 @@ class MainActivity : ComponentActivity() {
                                         onAddNewYearChimes = vm::addNewYearChimesReminder,
                                         onRemoveReminder = vm::removeReminder,
                                         onAnnounceOscars = vm::announcePartyOscars,
-                                        onApproveMusic = vm::approveMusicRequest,
+                                        onApproveMusic = { id -> vm.approveMusicRequest(id) },
                                         onRejectMusic = vm::rejectMusicRequest,
                                         onCycleDanceLimit = vm::cycleDanceLimitMinutes,
                                         onToggleAutoVideo = vm::setAutoRecordToastVideo,
                                         onToastVideoSaved = vm::onToastVideoSaved,
-                                        onStartChildPoem = vm::startChildPoemRecording
+                                        onStartChildPoem = vm::startChildPoemRecording,
+                                        onCycleCloudMusic = vm::cycleCloudMusicService,
+                                        onCycleMusicTimeout = vm::cycleMusicTimeoutPolicy
                                     )
                                 }
                             }
