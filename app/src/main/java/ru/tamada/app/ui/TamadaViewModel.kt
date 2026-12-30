@@ -1,10 +1,13 @@
 package ru.tamada.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import java.util.Calendar
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,16 +32,22 @@ import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.HostFeedItem
+import ru.tamada.app.domain.MusicRequestStyle
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
 import ru.tamada.app.domain.PartyGamesCatalog
 import ru.tamada.app.domain.PartyMode
+import ru.tamada.app.domain.PartyOscarsGenerator
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
+import ru.tamada.app.domain.PartyReminder
+import ru.tamada.app.domain.ReminderTarget
 import ru.tamada.app.domain.ScenarioSettings
+import ru.tamada.app.domain.SecretMissionsCatalog
 import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.domain.VoiceBattleshipEngine
+import ru.tamada.app.vision.AutoPhotographer
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
 import ru.tamada.app.ipc.SkazIpcClient
@@ -138,7 +147,13 @@ data class TamadaUiState(
     val hostRemoteAddress: String? = null,
     val hostBluetoothActive: Boolean = false,
     val cameraZoomRatio: Float = 1f,
-    val useFrontCamera: Boolean = false
+    val useFrontCamera: Boolean = false,
+    val autoPhotographerEnabled: Boolean = true,
+    val capturedPhotosCount: Int = 0,
+    val autoVolumeEnabled: Boolean = true,
+    val secretMissions: Map<String, String> = emptyMap(),
+    val reminders: List<PartyReminder> = emptyList(),
+    val extrasStatus: String? = null
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -154,6 +169,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val eventStorage = EventStorage(appContext)
     private val customGamesStorage = CustomGamesStorage(appContext)
     private val knowledgeSources = KnowledgeSourceManager(appContext)
+    private val autoPhotographer = AutoPhotographer(appContext)
+    private var lastAutoVolumeAdjustMs: Long = 0L
     private val remoteServer = TamadaRemoteServer(appContext)
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
@@ -178,6 +195,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             soloProfile = eventStorage.loadSoloProfile(),
             customOfflineGamesCount = customGamesStorage.loadAll().size,
             importedBooks = knowledgeSources.listImportedBooks(),
+            capturedPhotosCount = autoPhotographer.listPhotos(activeEvent.id).size,
             plan = activeEvent.plan,
             guests = activeEvent.guests,
             llmConfig = llmConfigStore.load(),
@@ -1563,6 +1581,48 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             return true
         }
 
+        // === Music Request via Telegram Bot ===
+        if (txt == TelegramBotClient.BTN_MUSIC.lowercase() || txt == "/music") {
+            val rows = listOf(
+                listOf(MusicRequestStyle.PARTY_HITS.buttonLabel, MusicRequestStyle.DANCE_90S.buttonLabel),
+                listOf(MusicRequestStyle.COZY_JAZZ.buttonLabel, MusicRequestStyle.QUIET_LOUNGE.buttonLabel),
+                listOf(TelegramBotClient.BTN_CANCEL)
+            )
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🎵 Какую атмосферу включить сейчас за столом?",
+                customKeyboardRows = rows
+            )
+            return true
+        }
+        val requestedStyle = MusicRequestStyle.entries.firstOrNull {
+            it.buttonLabel.equals(upd.text?.trim(), ignoreCase = true)
+        }
+        if (requestedStyle != null) {
+            skazClient.playBackgroundMusic(requestedStyle.skazMood, requestedStyle.defaultVolume)
+            _uiState.update {
+                it.copy(
+                    isMusicPlaying = true,
+                    extrasStatus = "🎵 $name заказал(а): ${requestedStyle.titleRu}"
+                )
+            }
+            speakAndLog(
+                text = "Музыкальная заявка от $name! Переключаю атмосферу на ${requestedStyle.titleRu}.",
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+                postSfxId = null,
+                source = "Заказ музыки (Telegram)"
+            )
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🎵 Принято! Включаем «${requestedStyle.titleRu}» для всех!",
+                withPartyKeyboard = true
+            )
+            return true
+        }
+
         // === Private question to Moderator(s) & Guest-to-Guest private messages ===
         if (!upd.isGroup && txt == TelegramBotClient.BTN_CANCEL.lowercase()) {
             pendingPrivateQuestionTarget.remove(upd.chatId)
@@ -2621,9 +2681,331 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAutoPhotographerEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoPhotographerEnabled = enabled) }
+    }
+
+    fun setAutoVolumeEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoVolumeEnabled = enabled) }
+    }
+
+    fun capturePhotoMomentNow() {
+        val snap = latestSnapshotBase64
+        if (snap.isNullOrBlank()) {
+            _uiState.update { it.copy(extrasStatus = "📸 Камера ещё не сделала кадр — откройте Эфир") }
+            return
+        }
+        val evId = _uiState.value.activeEventId
+        val saved = autoPhotographer.saveSnapshotBase64(evId, snap, "Ручной снимок", isAuto = false)
+        val count = autoPhotographer.listPhotos(evId).size
+        _uiState.update {
+            it.copy(
+                capturedPhotosCount = count,
+                extrasStatus = if (saved != null) "📸 Момент сохранён! Всего фото: $count" else "⚠️ Не удалось сохранить кадр"
+            )
+        }
+    }
+
+    fun sendPhotoAlbumToTelegram() {
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        val evId = _uiState.value.activeEventId
+        val photos = autoPhotographer.listPhotos(evId).takeLast(8)
+        if (token.isBlank()) {
+            _uiState.update { it.copy(extrasStatus = "⚠️ Подключите Telegram-бота в ⚙️ Настройках") }
+            return
+        }
+        if (photos.isEmpty()) {
+            _uiState.update { it.copy(extrasStatus = "📸 Пока нет снятых моментов — включите авто-фотограф или снимите кадр") }
+            return
+        }
+        val targets = buildList {
+            _uiState.value.telegramConfig.groupChatId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (isEmpty()) {
+                _uiState.value.guests.mapNotNull { it.telegramChatId }.distinct().forEach { add(it) }
+            }
+        }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(extrasStatus = "⚠️ Нет подключённой группы или гостей в Telegram") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(extrasStatus = "📤 Отправляем фотоальбом (${photos.size} фото) в Telegram...") }
+            var sent = 0
+            photos.forEachIndexed { idx, file ->
+                targets.forEach { chatId ->
+                    val cap = if (idx == 0) "📸 Фотоальбом вечера «${_uiState.value.eventTitle}» от Тамады!" else ""
+                    if (telegramClient.sendPhoto(token, chatId, file, cap).isSuccess) sent++
+                }
+            }
+            _uiState.update {
+                it.copy(extrasStatus = "✅ Фотоальбом отправлен в Telegram ($sent отправок)!")
+            }
+        }
+    }
+
+    // === Secret Evening Missions ===
+
+    fun distributeSecretMissions() {
+        val present = _uiState.value.guests.filter { it.isPresent }
+        if (present.isEmpty()) {
+            _uiState.update { it.copy(extrasStatus = "🕵️ Сначала добавьте гостей на вкладке «Гости»") }
+            return
+        }
+        val assigned = SecretMissionsCatalog.assignToGuests(present.map { it.name })
+        _uiState.update {
+            it.copy(
+                secretMissions = assigned,
+                extrasStatus = "🕵️ Раздали ${assigned.size} тайных миссий!"
+            )
+        }
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        viewModelScope.launch {
+            var sentTg = 0
+            if (token.isNotBlank()) {
+                present.forEach { g ->
+                    val chatId = g.telegramChatId
+                    val mission = assigned[g.name]
+                    if (chatId != null && mission != null) {
+                        val res = telegramClient.sendMessage(
+                            token,
+                            chatId,
+                            "🕵️ Твоя СЕКРЕТНАЯ МИССИЯ на вечер (никому не показывай!):\n\n«$mission»\n\nВ конце вечера гости будут угадывать, кто какое задание выполнял!",
+                            withPartyKeyboard = true
+                        )
+                        if (res.isSuccess) sentTg++
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(extrasStatus = "🕵️ Миссии готовы (${assigned.size} шт., отправлено в Telegram: $sentTg)")
+            }
+            speakAndLog(
+                text = "Внимание! Я раздал тайные миссии на весь вечер! Проверьте личку в Telegram — никому не показывайте своё задание. В конце вечера раскроем все карты!",
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+                postSfxId = null,
+                source = "Секретные миссии"
+            )
+        }
+    }
+
+    fun revealSecretMissions() {
+        val missions = _uiState.value.secretMissions
+        if (missions.isEmpty()) {
+            _uiState.update { it.copy(extrasStatus = "🕵️ Сначала раздайте секретные миссии") }
+            return
+        }
+        val revealText = buildString {
+            append("🕵️ Раскрываем тайные миссии вечера! Вот кто какое секретное задание выполнял:\n")
+            missions.forEach { (guest, mission) ->
+                append("• $guest: $mission\n")
+            }
+            append("Кто справился незаметно — аплодисменты!")
+        }
+        speakAndLog(
+            text = revealText,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+            source = "Раскрытие миссий"
+        )
+    }
+
+    // === Clock Reminders (New Year chimes, Kitchen alerts to Moderator) ===
+
+    fun addQuickReminder(minutesFromNow: Int, title: String, target: ReminderTarget) {
+        val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, minutesFromNow.coerceAtLeast(1)) }
+        val r = PartyReminder(
+            hour = cal.get(Calendar.HOUR_OF_DAY),
+            minute = cal.get(Calendar.MINUTE),
+            title = title,
+            target = target
+        )
+        _uiState.update {
+            it.copy(
+                reminders = it.reminders + r,
+                extrasStatus = "⏰ Напоминание на ${r.formattedTime()}: $title"
+            )
+        }
+    }
+
+    fun addNewYearChimesReminder() {
+        val r = PartyReminder(
+            hour = 23,
+            minute = 55,
+            title = "5 минут до Нового года! Наливаем шампанское и готовимся к бою курантов!",
+            target = ReminderTarget.NEW_YEAR_CHIMES
+        )
+        _uiState.update {
+            it.copy(
+                reminders = it.reminders + r,
+                extrasStatus = "🥂 Поставили куранты на 23:55!"
+            )
+        }
+    }
+
+    fun removeReminder(id: String) {
+        _uiState.update { it.copy(reminders = it.reminders.filterNot { r -> r.id == id }) }
+    }
+
+    private fun checkAndFireClockReminders() {
+        val cal = Calendar.getInstance()
+        val nowH = cal.get(Calendar.HOUR_OF_DAY)
+        val nowM = cal.get(Calendar.MINUTE)
+        val due = _uiState.value.reminders.filter { !it.fired && it.hour == nowH && it.minute == nowM }
+        if (due.isEmpty()) return
+
+        _uiState.update { st ->
+            st.copy(
+                reminders = st.reminders.map { r ->
+                    if (due.any { it.id == r.id }) r.copy(fired = true) else r
+                }
+            )
+        }
+
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        due.forEach { r ->
+            when (r.target) {
+                ReminderTarget.NEW_YEAR_CHIMES -> {
+                    speakAndLog(
+                        text = "🥂 Внимание, друзья! ${r.title}",
+                        voiceId = ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ,
+                        preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+                        postSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+                        source = "Куранты (${r.formattedTime()})"
+                    )
+                }
+                ReminderTarget.PUBLIC_SPEAK -> {
+                    speakAndLog(
+                        text = "⏰ Напоминание вечера: ${r.title}",
+                        voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                        preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+                        postSfxId = null,
+                        source = "Таймер (${r.formattedTime()})"
+                    )
+                }
+                ReminderTarget.PRIVATE_MODERATOR -> {
+                    // Silent alert ONLY to moderator(s) in Telegram + quiet banner on screen!
+                    _uiState.update { it.copy(extrasStatus = "🔒 Тихое напоминание организатору (${r.formattedTime()}): ${r.title}") }
+                    if (token.isNotBlank()) {
+                        val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+                        viewModelScope.launch {
+                            mods.forEach { m ->
+                                telegramClient.sendMessage(
+                                    token,
+                                    m.telegramChatId!!,
+                                    "⏰ Тихое напоминание организатору (${r.formattedTime()}):\n${r.title}\n(Гости этого не слышали!)",
+                                    withPartyKeyboard = true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // === Personalized Party Oscars ===
+
+    fun announcePartyOscars() {
+        val state = _uiState.value
+        val present = state.guests.filter { it.isPresent }.ifEmpty { state.guests }
+        val cfg = state.llmConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(extrasStatus = "🏆 Готовим персональные «Оскары вечера»...") }
+            val statsText = present.joinToString("\n") { g ->
+                val pts = state.scoreboard.playerScores[g.name] ?: 0
+                "- ${g.name}: тостов=${g.toastsCount}, баллов в играх=$pts, танцы=${g.likesDancing}, характер=${g.temperament.titleRu}"
+            }
+            val sys = "Ты весёлый и очень добрый Тамада. Вручи каждому гостю короткую, смешную и тёплую персональную номинацию «Оскар вечера» (по 1 предложению на человека, с прибауткой и без обид)."
+            val usr = "Событие: ${state.eventTitle}. Гости и статистика вечера:\n$statsText"
+
+            val aiReply: String? = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 450)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+            }
+
+            val awardsText = aiReply ?: PartyOscarsGenerator.buildOfflineAwards(present, state.scoreboard, state.secretMissions)
+            speakAndLog(
+                text = awardsText,
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+                postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+                source = "Оскары вечера"
+            )
+            // Also send recap to Telegram group or guests
+            val token = state.telegramConfig.botToken.trim()
+            if (token.isNotBlank()) {
+                val targetChat = state.telegramConfig.groupChatId?.takeIf { it.isNotBlank() }
+                if (targetChat != null) {
+                    telegramClient.sendMessage(token, targetChat, "🏆 Итоги и «Оскары вечера»:\n\n$awardsText")
+                } else {
+                    present.mapNotNull { it.telegramChatId }.distinct().forEach { chatId ->
+                        telegramClient.sendMessage(token, chatId, "🏆 Итоги и «Оскары вечера»:\n\n$awardsText", withPartyKeyboard = true)
+                    }
+                }
+            }
+            _uiState.update { it.copy(extrasStatus = "🏆 Персональные «Оскары вечера» вручены!") }
+        }
+    }
+
+    // === Adaptive Auto-Volume based on Room Noise dB ===
+
+    private fun adjustAutoVolumeForRoomNoise(roomEnergyDb: Float) {
+        if (!_uiState.value.autoVolumeEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoVolumeAdjustMs < 6_000L) return
+        lastAutoVolumeAdjustMs = now
+        runCatching {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            // Map room noise [-48 dB quiet .. -10 dB loud party] -> [45% .. 88%] media volume
+            val norm = ((roomEnergyDb + 48f) / 38f).coerceIn(0f, 1f)
+            val targetRatio = 0.45f + norm * 0.43f
+            val targetVol = (maxVol * targetRatio).toInt().coerceIn(1, maxVol)
+            val currentVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (kotlin.math.abs(targetVol - currentVol) >= 2) {
+                val step = if (targetVol > currentVol) currentVol + 1 else currentVol - 1
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+            }
+        }
+    }
+
     fun onVisionSnapshot(base64Jpeg: String) {
         latestSnapshotBase64 = base64Jpeg
         val state = _uiState.value
+
+        // Silent Auto-Photographer: save lively moments automatically without flash!
+        if (autoPhotographer.shouldAutoCapture(
+                enabled = state.autoPhotographerEnabled && state.isLive,
+                peopleCount = state.localVision.peopleCount,
+                roomEnergyDb = state.observation.roomEnergyDb
+            )
+        ) {
+            val saved = autoPhotographer.saveSnapshotBase64(
+                eventId = state.activeEventId,
+                base64Jpeg = base64Jpeg,
+                caption = "Авто-момент (${state.observation.audioVibeLabel})",
+                isAuto = true
+            )
+            if (saved != null) {
+                val cnt = autoPhotographer.listPhotos(state.activeEventId).size
+                _uiState.update {
+                    it.copy(
+                        capturedPhotosCount = cnt,
+                        extrasStatus = "📸 Авто-фотограф поймал весёлый момент! (всего: $cnt)"
+                    )
+                }
+            }
+        }
+
         val cfg = state.llmConfig
         if (!state.isLive || !cfg.enableCloudVision || !cfg.provider.supportsVision || isAnalyzingVision) {
             return
@@ -2706,6 +3088,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     )
                 }
+                // Adaptive room-noise auto-volume
+                adjustAutoVolumeForRoomNoise(audio.roomEnergyDb)
                 // Auto-thank guest if they finished speaking (>6s of silence after >=8s on floor)
                 val fl = _uiState.value.floorState
                 if (fl is FloorState.GuestSpeaking &&
@@ -2752,6 +3136,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(elapsedMinutes = elapsedMin, currentPhase = phase) }
 
                 val nowMs = System.currentTimeMillis()
+                checkAndFireClockReminders()
                 val decision = director.evaluateAutomaticTrigger(
                     plan = state.plan,
                     guests = state.guests,

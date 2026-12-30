@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
+import ru.tamada.app.domain.ReminderTarget
 import ru.tamada.app.ui.FloorState
 import ru.tamada.app.ui.TamadaUiState
 import ru.tamada.app.vision.LocalVisionMetrics
@@ -74,7 +76,17 @@ fun LiveHostScreen(
     onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
     onToggleMusic: () -> Unit,
     onSetZoom: (Float) -> Unit,
-    onFlipCamera: () -> Unit
+    onFlipCamera: () -> Unit,
+    onToggleAutoPhoto: (Boolean) -> Unit,
+    onCapturePhotoNow: () -> Unit,
+    onSendPhotoAlbum: () -> Unit,
+    onToggleAutoVolume: (Boolean) -> Unit,
+    onDistributeMissions: () -> Unit,
+    onRevealMissions: () -> Unit,
+    onAddQuickReminder: (Int, String, ReminderTarget) -> Unit,
+    onAddNewYearChimes: () -> Unit,
+    onRemoveReminder: (String) -> Unit,
+    onAnnounceOscars: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -365,12 +377,108 @@ fun LiveHostScreen(
             }
         }
 
-        // Host speech feed
-        Text("Лента Тамады (Skaz + Рая)", style = MaterialTheme.typography.titleSmall)
+        // Host speech feed + Party Extras card (scrollable together!)
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("✨ Фишки вечера: фото, миссии, таймеры, Оскары", style = MaterialTheme.typography.titleSmall)
+                        state.extrasStatus?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = state.autoPhotographerEnabled,
+                                onClick = { onToggleAutoPhoto(!state.autoPhotographerEnabled) },
+                                label = { Text("📸 Авто-фото (${state.capturedPhotosCount})") }
+                            )
+                            AssistChip(
+                                onClick = onCapturePhotoNow,
+                                label = { Text("📷 Снять кадр") }
+                            )
+                            if (state.capturedPhotosCount > 0) {
+                                AssistChip(
+                                    onClick = onSendPhotoAlbum,
+                                    label = { Text("📤 Альбом в TG") }
+                                )
+                            }
+                            FilterChip(
+                                selected = state.autoVolumeEnabled,
+                                onClick = { onToggleAutoVolume(!state.autoVolumeEnabled) },
+                                label = { Text("🔊 Авто-громкость") }
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AssistChip(
+                                onClick = onDistributeMissions,
+                                label = { Text("🕵️ Раздать миссии") }
+                            )
+                            if (state.secretMissions.isNotEmpty()) {
+                                AssistChip(
+                                    onClick = onRevealMissions,
+                                    label = { Text("🎭 Раскрыть миссии") }
+                                )
+                            }
+                            AssistChip(
+                                onClick = onAnnounceOscars,
+                                label = { Text("🏆 Оскары вечера") }
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AssistChip(
+                                onClick = onAddNewYearChimes,
+                                label = { Text("🥂 Куранты 23:55") }
+                            )
+                            AssistChip(
+                                onClick = { onAddQuickReminder(45, "Пора подавать горячее!", ReminderTarget.PRIVATE_MODERATOR) },
+                                label = { Text("🍽 Горячее +45м (TG)") }
+                            )
+                            AssistChip(
+                                onClick = { onAddQuickReminder(90, "Пора выносить торт!", ReminderTarget.PRIVATE_MODERATOR) },
+                                label = { Text("🎂 Торт +90м (TG)") }
+                            )
+                        }
+                        if (state.reminders.isNotEmpty()) {
+                            state.reminders.forEach { r ->
+                                val status = if (r.fired) "✅" else "⏰"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "$status ${r.formattedTime()} — ${r.title}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AssistChip(
+                                        onClick = { onRemoveReminder(r.id) },
+                                        label = { Text("✕") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Text("Лента Тамады (Skaz + Рая)", style = MaterialTheme.typography.titleSmall)
+            }
             items(state.feed, key = { it.id }) { item ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),

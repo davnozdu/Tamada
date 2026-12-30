@@ -378,7 +378,17 @@ class MainActivity : ComponentActivity() {
                                         onTriggerSfx = vm::triggerSoundEffect,
                                         onToggleMusic = vm::toggleBackgroundMusic,
                                         onSetZoom = vm::setCameraZoom,
-                                        onFlipCamera = vm::flipCamera
+                                        onFlipCamera = vm::flipCamera,
+                                        onToggleAutoPhoto = vm::setAutoPhotographerEnabled,
+                                        onCapturePhotoNow = vm::capturePhotoMomentNow,
+                                        onSendPhotoAlbum = vm::sendPhotoAlbumToTelegram,
+                                        onToggleAutoVolume = vm::setAutoVolumeEnabled,
+                                        onDistributeMissions = vm::distributeSecretMissions,
+                                        onRevealMissions = vm::revealSecretMissions,
+                                        onAddQuickReminder = vm::addQuickReminder,
+                                        onAddNewYearChimes = vm::addNewYearChimesReminder,
+                                        onRemoveReminder = vm::removeReminder,
+                                        onAnnounceOscars = vm::announcePartyOscars
                                     )
                                 }
                             }

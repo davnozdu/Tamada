@@ -268,6 +268,51 @@ class TelegramBotClient {
     }
 
     /**
+     * Uploads a local JPEG photo (e.g., from Auto-Photographer) directly to Telegram chat/group.
+     */
+    suspend fun sendPhoto(
+        botToken: String,
+        chatId: String,
+        photoFile: File,
+        caption: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val token = botToken.trim()
+        if (token.isEmpty() || !photoFile.exists()) {
+            return@withContext Result.failure(IllegalArgumentException("Нет токена или фото"))
+        }
+        runCatching {
+            val boundary = "----TamadaPhoto${System.currentTimeMillis()}"
+            val url = URL("https://api.telegram.org/bot$token/sendPhoto")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            conn.outputStream.use { out ->
+                fun writeField(name: String, value: String) {
+                    out.write("--$boundary\r\n".toByteArray())
+                    out.write("Content-Disposition: form-data; name=\"$name\"\r\n\r\n".toByteArray())
+                    out.write("$value\r\n".toByteArray(Charsets.UTF_8))
+                }
+                writeField("chat_id", chatId.trim())
+                if (caption.isNotBlank()) writeField("caption", caption)
+                out.write("--$boundary\r\n".toByteArray())
+                out.write("Content-Disposition: form-data; name=\"photo\"; filename=\"${photoFile.name}\"\r\n".toByteArray())
+                out.write("Content-Type: image/jpeg\r\n\r\n".toByteArray())
+                out.write(photoFile.readBytes())
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+                out.flush()
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code !in 200..299) error("Telegram sendPhoto HTTP $code")
+            Unit
+        }
+    }
+
+    /**
      * Registers clean Russian bot menu commands directly from the phone.
      */
     suspend fun setRussianBotMenu(botToken: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -302,6 +347,9 @@ class TelegramBotClient {
                 put(JSONObject().put("text", BTN_PRIVATE_MOD))
                 put(JSONObject().put("text", BTN_PRIVATE_GUEST))
             })
+            put(JSONArray().apply {
+                put(JSONObject().put("text", BTN_MUSIC))
+            })
         })
     }
 
@@ -324,6 +372,7 @@ class TelegramBotClient {
         const val BTN_GAME = "🎭 Новая игра"
         const val BTN_PRIVATE_MOD = "🔒 Вопрос модератору"
         const val BTN_PRIVATE_GUEST = "💌 Написать гостю"
+        const val BTN_MUSIC = "🎵 Заказать музыку"
         const val BTN_ALL_MODS = "👑 Всем модераторам (кто быстрее ответит)"
         const val BTN_CANCEL = "❌ Отмена"
     }
