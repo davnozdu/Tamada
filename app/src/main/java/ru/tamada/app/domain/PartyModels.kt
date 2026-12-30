@@ -149,6 +149,7 @@ data class Guest(
     val isChild: Boolean = false,
     val isPresent: Boolean = true,
     val isModerator: Boolean = false,
+    val isDj: Boolean = false,
     val drinksAlcohol: Boolean = true,
     val preferredDrink: String = "Вино",
     val temperament: GuestTemperament = GuestTemperament.BALANCED,

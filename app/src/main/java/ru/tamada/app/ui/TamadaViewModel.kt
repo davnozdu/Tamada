@@ -151,6 +151,9 @@ data class TamadaUiState(
     val useFrontCamera: Boolean = false,
     val autoPhotographerEnabled: Boolean = true,
     val capturedPhotosCount: Int = 0,
+    val autoRecordToastVideo: Boolean = true,
+    val isRecordingToastVideo: Boolean = false,
+    val recordedToastVideosCount: Int = 0,
     val autoVolumeEnabled: Boolean = true,
     val secretMissions: Map<String, String> = emptyMap(),
     val reminders: List<PartyReminder> = emptyList(),
@@ -372,7 +375,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.10f)
         }
-        _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(guestName)) }
+        val autoRec = _uiState.value.autoRecordToastVideo
+        _uiState.update {
+            it.copy(
+                floorState = FloorState.GuestSpeaking(guestName),
+                cameraZoomRatio = 2f, // Auto-focus / optical zoom 2x on the toast speaker!
+                isRecordingToastVideo = autoRec,
+                extrasStatus = if (autoRec) "🎥 Авто-запись видео тоста ($guestName) + зум 2x" else it.extrasStatus
+            )
+        }
         speakAndLog(
             text = "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю.",
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -394,6 +405,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             state.copy(
                 floorState = FloorState.Idle,
+                isRecordingToastVideo = false, // Stop & save toast video automatically!
+                cameraZoomRatio = 1f,          // Return smoothly to wide table view!
                 guests = state.guests.map { g ->
                     if (g.name.equals(name, ignoreCase = true)) g.copy(toastsCount = g.toastsCount + 1) else g
                 }
@@ -406,6 +419,20 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             postSfxId = ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
             source = "Благодарность + SFX"
         )
+    }
+
+    fun setAutoRecordToastVideo(enabled: Boolean) {
+        _uiState.update { it.copy(autoRecordToastVideo = enabled) }
+    }
+
+    fun onToastVideoSaved(guestName: String) {
+        _uiState.update { st ->
+            val next = st.recordedToastVideosCount + 1
+            st.copy(
+                recordedToastVideosCount = next,
+                extrasStatus = "🎥 Видео тоста ($guestName) сохранено в Галерею (Movies/Tamada)! Всего видео: $next"
+            )
+        }
     }
 
     fun triggerSoundEffect(sfxId: String, libraryQuery: String, displayLabel: String) {
@@ -1669,13 +1696,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 "🎵 Заявка «$label» отправлена модератору на согласование! Как только одобрит — сразу включим.",
                 withPartyKeyboard = true
             )
-            // Notify all moderators privately in Telegram!
-            val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
-            mods.forEach { m ->
+            // Notify DJs first (if assigned), otherwise fall back to Moderators in Telegram!
+            val djs = _uiState.value.guests.filter { it.isDj && it.telegramChatId != null }
+            val musicApprovers = djs.ifEmpty {
+                _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+            }
+            val roleLabel = if (djs.isNotEmpty()) "🎧 Диджею" else "👑 Модератору"
+            musicApprovers.forEach { approver ->
                 telegramClient.sendMessage(
                     token,
-                    m.telegramChatId!!,
-                    "🎵 Заявка на музыку #${req.id} от $name:\n«$label»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
+                    approver.telegramChatId!!,
+                    "$roleLabel — заявка на музыку #${req.id} от $name:\n«$label»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
                     withPartyKeyboard = true
                 )
             }
@@ -2214,6 +2245,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleGuestModerator(guestId: String) {
         _uiState.update { st ->
             st.copy(guests = st.guests.map { g -> if (g.id == guestId) g.copy(isModerator = !g.isModerator) else g })
+        }
+        persistActiveEvent()
+    }
+
+    fun toggleGuestDj(guestId: String) {
+        _uiState.update { st ->
+            st.copy(guests = st.guests.map { g -> if (g.id == guestId) g.copy(isDj = !g.isDj) else g })
         }
         persistActiveEvent()
     }

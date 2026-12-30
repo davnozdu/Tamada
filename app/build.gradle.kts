@@ -22,8 +22,8 @@ android {
         applicationId = "ru.tamada.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.27.1"
+        versionCode = 37
+        versionName = "0.28.0"
     }
 
     signingConfigs {
@@ -83,6 +83,7 @@ dependencies {
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
 
     implementation(libs.kotlinx.coroutines.android)

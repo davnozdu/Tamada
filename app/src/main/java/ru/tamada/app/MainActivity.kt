@@ -316,6 +316,7 @@ class MainActivity : ComponentActivity() {
                                         onToggleGuestPresence = vm::toggleGuestPresence,
                                         onToggleGuestAlcohol = vm::toggleGuestDrinksAlcohol,
                                         onToggleGuestModerator = vm::toggleGuestModerator,
+                                        onToggleGuestDj = vm::toggleGuestDj,
                                         onStartLive = {
                                             vm.startParty()
                                             navigateToTab(TamadaTab.LIVE.route)
@@ -391,7 +392,9 @@ class MainActivity : ComponentActivity() {
                                         onAnnounceOscars = vm::announcePartyOscars,
                                         onApproveMusic = vm::approveMusicRequest,
                                         onRejectMusic = vm::rejectMusicRequest,
-                                        onCycleDanceLimit = vm::cycleDanceLimitMinutes
+                                        onCycleDanceLimit = vm::cycleDanceLimitMinutes,
+                                        onToggleAutoVideo = vm::setAutoRecordToastVideo,
+                                        onToastVideoSaved = vm::onToastVideoSaved
                                     )
                                 }
                             }

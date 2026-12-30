@@ -275,6 +275,7 @@ class EventStorage(private val context: Context) {
         put("isChild", g.isChild)
         put("isPresent", g.isPresent)
         put("isModerator", g.isModerator)
+        put("isDj", g.isDj)
         put("drinksAlcohol", g.drinksAlcohol)
         put("preferredDrink", g.preferredDrink)
         put("temperament", g.temperament.name)
@@ -297,6 +298,7 @@ class EventStorage(private val context: Context) {
         isChild = obj.optBoolean("isChild", false),
         isPresent = obj.optBoolean("isPresent", true),
         isModerator = obj.optBoolean("isModerator", false),
+        isDj = obj.optBoolean("isDj", false),
         drinksAlcohol = obj.optBoolean("drinksAlcohol", true),
         preferredDrink = obj.optString("preferredDrink", "Вино"),
         temperament = enumOrDefault(obj.optString("temperament"), GuestTemperament.BALANCED),

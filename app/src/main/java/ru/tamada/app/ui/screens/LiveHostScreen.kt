@@ -1,12 +1,25 @@
 package ru.tamada.app.ui.screens
 
+import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,7 +102,9 @@ fun LiveHostScreen(
     onAnnounceOscars: () -> Unit,
     onApproveMusic: (Int) -> Unit,
     onRejectMusic: (Int) -> Unit,
-    onCycleDanceLimit: () -> Unit
+    onCycleDanceLimit: () -> Unit,
+    onToggleAutoVideo: (Boolean) -> Unit,
+    onToastVideoSaved: (String) -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -148,8 +163,9 @@ fun LiveHostScreen(
             }
         }
 
-        // CameraX tripod preview + optical zoom controls + live telemetry
+        // CameraX tripod preview + optical zoom controls + selective toast video recorder
         if (hasCameraPermission) {
+            val speakingName = (state.floorState as? FloorState.GuestSpeaking)?.guestName ?: "Гость"
             TripodCameraPreview(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,10 +173,13 @@ fun LiveHostScreen(
                 snapshotIntervalMs = state.llmConfig.visionIntervalSeconds * 1000L,
                 zoomRatio = state.cameraZoomRatio,
                 useFrontCamera = state.useFrontCamera,
+                shouldRecordVideo = state.isRecordingToastVideo,
+                recordingGuestName = speakingName,
                 onSetZoom = onSetZoom,
                 onFlipCamera = onFlipCamera,
                 onVisionMetrics = onVisionMetrics,
-                onVisionSnapshot = onVisionSnapshot
+                onVisionSnapshot = onVisionSnapshot,
+                onToastVideoSaved = onToastVideoSaved
             )
         } else {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -404,6 +423,11 @@ fun LiveHostScreen(
                                 onClick = { onToggleAutoPhoto(!state.autoPhotographerEnabled) },
                                 label = { Text("📸 Авто-фото (${state.capturedPhotosCount})") }
                             )
+                            FilterChip(
+                                selected = state.autoRecordToastVideo,
+                                onClick = { onToggleAutoVideo(!state.autoRecordToastVideo) },
+                                label = { Text("🎥 Видео тостов (${state.recordedToastVideosCount})") }
+                            )
                             AssistChip(
                                 onClick = onCapturePhotoNow,
                                 label = { Text("📷 Снять кадр") }
@@ -547,10 +571,13 @@ private fun TripodCameraPreview(
     snapshotIntervalMs: Long,
     zoomRatio: Float,
     useFrontCamera: Boolean,
+    shouldRecordVideo: Boolean,
+    recordingGuestName: String,
     onSetZoom: (Float) -> Unit,
     onFlipCamera: () -> Unit,
     onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
-    onVisionSnapshot: (String) -> Unit
+    onVisionSnapshot: (String) -> Unit,
+    onToastVideoSaved: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -564,10 +591,13 @@ private fun TripodCameraPreview(
         )
     }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
     val previewView = remember { PreviewView(context) }
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { activeRecording?.stop() }
             analyzer.close()
             analysisExecutor.shutdown()
         }
@@ -577,6 +607,45 @@ private fun TripodCameraPreview(
         val cam = boundCamera ?: return@LaunchedEffect
         val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 3f
         cam.cameraControl.setZoomRatio(zoomRatio.coerceIn(1f, maxZoom))
+    }
+
+    // Selective toast video recording: starts when guest takes the floor, stops & saves MP4 to Movies/Tamada!
+    LaunchedEffect(shouldRecordVideo, videoCapture) {
+        val vc = videoCapture ?: return@LaunchedEffect
+        if (shouldRecordVideo && activeRecording == null) {
+            runCatching {
+                val safeGuest = recordingGuestName.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9_-]"), "_").ifBlank { "toast" }
+                val fileName = "tamada_toast_${safeGuest}_${System.currentTimeMillis()}.mp4"
+                val contentValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tamada")
+                    }
+                }
+                val mediaStoreOutput = MediaStoreOutputOptions.Builder(
+                    context.contentResolver,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                ).setContentValues(contentValues).build()
+
+                val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                val pending = vc.output.prepareRecording(context, mediaStoreOutput).let { prep ->
+                    if (hasAudio) prep.withAudioEnabled() else prep
+                }
+                activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Finalize) {
+                        activeRecording = null
+                        if (!event.hasError()) {
+                            onToastVideoSaved(recordingGuestName)
+                        }
+                    }
+                }
+            }
+        } else if (!shouldRecordVideo && activeRecording != null) {
+            runCatching { activeRecording?.stop() }
+            activeRecording = null
+        }
     }
 
     LaunchedEffect(useFrontCamera) {
@@ -592,6 +661,10 @@ private fun TripodCameraPreview(
                 .also {
                     it.setAnalyzer(analysisExecutor, analyzer)
                 }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.HD))
+                .build()
+            val vc = VideoCapture.withOutput(recorder)
             val preferred = if (useFrontCamera) {
                 CameraSelector.DEFAULT_FRONT_CAMERA
             } else {
@@ -606,7 +679,15 @@ private fun TripodCameraPreview(
             }
             runCatching {
                 provider.unbindAll()
-                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis, vc)
+                videoCapture = vc
+            }.onFailure {
+                // Fallback if device camera doesn't support 3 simultaneous streams
+                runCatching {
+                    provider.unbindAll()
+                    boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                    videoCapture = null
+                }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -616,6 +697,19 @@ private fun TripodCameraPreview(
             modifier = Modifier.fillMaxSize(),
             factory = { previewView }
         )
+
+        if (shouldRecordVideo) {
+            Text(
+                text = "🔴 Запись тоста ($recordingGuestName)",
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .background(Color(0xCCAA1111))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
 
         // Camera switch (Front <-> Back) + Optical zoom overlay (1x / 2x / 3x)
         Row(
