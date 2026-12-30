@@ -104,13 +104,27 @@ fun GamesScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Застольные игры и танцы", style = MaterialTheme.typography.headlineMedium)
+        val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
         Text(
-            "Простые игры прямо за столом без реквизита и беготни. Тамада зачитывает задания и ответы голосом.",
+            if (isSolo) "Игры вдвоём с телефоном" else "Застольные игры и танцы",
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Text(
+            if (isSolo) {
+                "Подборка игр 1-на-1 с Тамадой: викторины, правда/ложь, дилеммы, данетки и загадки."
+            } else {
+                "Простые игры прямо за столом без реквизита и беготни. Тамада зачитывает задания и ответы голосом."
+            },
             style = MaterialTheme.typography.bodySmall
         )
 
-        // Category chips
+        // Category chips (automatically filtered for Solo 1-on-1 mode!)
+        val visibleCategories = if (isSolo) {
+            GameCategory.entries.filter { it.soloFriendly }
+        } else {
+            GameCategory.entries
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -120,7 +134,7 @@ fun GamesScreen(
                 onClick = { onSelectCategory(null) },
                 label = { Text("🎲 Все") }
             )
-            GameCategory.entries.forEach { cat ->
+            visibleCategories.forEach { cat ->
                 FilterChip(
                     selected = selectedCategory == cat,
                     onClick = { onSelectCategory(cat) },

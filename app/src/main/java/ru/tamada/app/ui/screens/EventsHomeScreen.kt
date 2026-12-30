@@ -48,7 +48,8 @@ fun EventsHomeScreen(
     onExportEvent: (EventCard) -> Unit,
     onDeleteEvent: (String) -> Unit,
     onImportEventClick: () -> Unit,
-    onOpenRemoteMode: () -> Unit
+    onOpenRemoteMode: () -> Unit,
+    onStartSoloMode: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newEventTitle by remember { mutableStateOf("") }
@@ -113,11 +114,19 @@ fun EventsHomeScreen(
             }
         }
 
-        OutlinedButton(
-            onClick = onOpenRemoteMode,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("📱 Работать как пульт управления (2-й телефон)")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onStartSoloMode,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🌙 Вечер одному")
+            }
+            OutlinedButton(
+                onClick = onOpenRemoteMode,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("📱 Пульт (2-й тел.)")
+            }
         }
 
         state.eventStatusMessage?.let {

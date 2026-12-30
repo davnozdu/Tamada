@@ -3,6 +3,7 @@ package ru.tamada.app.storage
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.tamada.app.domain.CompanionInitiative
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.Guest
@@ -14,6 +15,7 @@ import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.ScenarioSettings
+import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.ToastFrequency
 import java.io.File
 import java.util.UUID
@@ -28,6 +30,32 @@ class EventStorage(private val context: Context) {
     private val prefs = context.getSharedPreferences("tamada_events_meta", Context.MODE_PRIVATE)
     private val eventsDir = File(context.filesDir, "events").apply { mkdirs() }
     private val guestDirFile = File(context.filesDir, "guests_directory.json")
+    private val soloProfileFile = File(context.filesDir, "solo_profile.json")
+
+    fun saveSoloProfile(profile: SoloProfile) {
+        val obj = JSONObject().apply {
+            put("name", profile.name)
+            put("age", profile.age)
+            put("birthday", profile.birthday)
+            put("eveningStyle", profile.eveningStyle)
+            put("characterAndTopics", profile.characterAndTopics)
+        }
+        runCatching { soloProfileFile.writeText(obj.toString(2), Charsets.UTF_8) }
+    }
+
+    fun loadSoloProfile(): SoloProfile {
+        if (!soloProfileFile.exists()) return SoloProfile()
+        return runCatching {
+            val obj = JSONObject(soloProfileFile.readText(Charsets.UTF_8))
+            SoloProfile(
+                name = obj.optString("name", ""),
+                age = obj.optString("age", ""),
+                birthday = obj.optString("birthday", ""),
+                eveningStyle = obj.optString("eveningStyle", ""),
+                characterAndTopics = obj.optString("characterAndTopics", "")
+            )
+        }.getOrDefault(SoloProfile())
+    }
 
     fun getActiveEventId(): String? = prefs.getString("active_event_id", null)
 
@@ -157,6 +185,12 @@ class EventStorage(private val context: Context) {
             put("toastIntervalMinutes", s.toastIntervalMinutes)
             put("randomToastInterval", s.randomToastInterval)
             put("toastFrequency", s.toastFrequency.name)
+            put("soloInitiativeEnabled", s.soloInitiativeEnabled)
+            put("soloInitiativeMinutes", s.soloInitiativeMinutes)
+            put("companionInitiative", s.companionInitiative.name)
+            put("soloAskEmotionsAndNews", s.soloAskEmotionsAndNews)
+            put("soloKeepConversation", s.soloKeepConversation)
+            put("soloSuggestGames", s.soloSuggestGames)
             put("isAdult18Plus", s.isAdult18Plus)
             put("allowSpicyJokes", s.allowSpicyJokes)
             put("allowProfanity", s.allowProfanity)
@@ -197,6 +231,12 @@ class EventStorage(private val context: Context) {
                 toastIntervalMinutes = sObj.optInt("toastIntervalMinutes", 20).coerceIn(5, 60),
                 randomToastInterval = sObj.optBoolean("randomToastInterval", true),
                 toastFrequency = enumOrDefault(sObj.optString("toastFrequency"), ToastFrequency.NONE),
+                soloInitiativeEnabled = sObj.optBoolean("soloInitiativeEnabled", true),
+                soloInitiativeMinutes = sObj.optInt("soloInitiativeMinutes", 5).coerceIn(2, 20),
+                companionInitiative = enumOrDefault(sObj.optString("companionInitiative"), CompanionInitiative.BALANCED),
+                soloAskEmotionsAndNews = sObj.optBoolean("soloAskEmotionsAndNews", true),
+                soloKeepConversation = sObj.optBoolean("soloKeepConversation", true),
+                soloSuggestGames = sObj.optBoolean("soloSuggestGames", true),
                 isAdult18Plus = sObj.optBoolean("isAdult18Plus", false),
                 allowSpicyJokes = sObj.optBoolean("allowSpicyJokes", false),
                 allowProfanity = sObj.optBoolean("allowProfanity", false),

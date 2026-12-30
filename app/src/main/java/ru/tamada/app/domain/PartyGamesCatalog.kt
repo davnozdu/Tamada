@@ -2,15 +2,18 @@ package ru.tamada.app.domain
 
 import ru.tamada.ipc.IpcConstants
 
-enum class GameCategory(val titleRu: String, val emoji: String) {
-    TRUTH_OR_FAKE("Верю — не верю", "🤔"),
-    FIVE_SECONDS("3 вещи за 5 сек", "⏱"),
-    WHO_AMONG_US("Кто из нас?", "👉"),
-    DANETKI("Данетки", "🕵️"),
-    GUESS_MOVIE("Угадай фильм", "🎬"),
-    SEATED_CHARADES("Тихий Крокодил", "🎭"),
-    KIDS_RIDDLES("Детские загадки", "🎅"),
-    DANCE_PAUSE("Танцевальная пауза", "💃")
+enum class GameCategory(val titleRu: String, val emoji: String, val soloFriendly: Boolean = true) {
+    TRUTH_OR_FAKE("Верю — не верю", "🤔", true),
+    WOULD_YOU_RATHER("Что бы ты выбрал?", "⚖️", true),
+    SOLO_TRIVIA("Блиц-викторина", "🧠", true),
+    THREE_CLUES("3 подсказки", "🔍", true),
+    DANETKI("Данетки", "🕵️", true),
+    GUESS_MOVIE("Угадай фильм", "🎬", true),
+    FIVE_SECONDS("3 вещи за 5 сек", "⏱", true),
+    WHO_AMONG_US("Кто из нас?", "👉", false),
+    SEATED_CHARADES("Тихий Крокодил", "🎭", false),
+    KIDS_RIDDLES("Детские загадки", "🎅", false),
+    DANCE_PAUSE("Танцевальная пауза", "💃", false)
 }
 
 data class GameCard(
@@ -294,13 +297,116 @@ object PartyGamesCatalog {
             category = GameCategory.DANCE_PAUSE,
             prompt = "Объявляю игру «Стоп-танец»! Пока играет музыка — танцуем, как только музыка замрёт — все замирают в самой смешной позе!",
             preSfxId = IpcConstants.Sfx.FANFARE
+        ),
+
+        // === ЧТО БЫ ТЫ ВЫБРАЛ? (идеально 1-на-1 с телефоном!) ===
+        GameCard(
+            id = "wyr1",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: уметь говорить на всех языках мира или уметь разговаривать с животными?",
+            answerOrHint = "Интересный выбор! Расскажи вслух, почему именно так — а я послушаю."
+        ),
+        GameCard(
+            id = "wyr2",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: бесплатные билеты на любой самолёт до конца жизни или бесплатный ужин в любом ресторане мира?",
+            answerOrHint = "Оба варианта шикарные! Куда бы отправился первым делом?"
+        ),
+        GameCard(
+            id = "wyr3",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: заглянуть на 50 лет в будущее на один день или вернуться на 15 лет назад на один день?",
+            answerOrHint = "Сложная дилемма! Иногда прошлое манит теплом, а будущее — любопытством."
+        ),
+        GameCard(
+            id = "wyr4",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: жить в уютном домике в горах у камина или в доме прямо на берегу тёплого океана?",
+            answerOrHint = "Зависит от настроения — но оба места звучат как мечта!"
+        ),
+        GameCard(
+            id = "wyr5",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: никогда больше не стоять в пробках или всегда высыпаться за 4 часа сна?",
+            answerOrHint = "4 часа сна дарят почти треть жизни в подарок — очень сильный аргумент!"
+        ),
+        GameCard(
+            id = "wyr6",
+            category = GameCategory.WOULD_YOU_RATHER,
+            prompt = "Что бы ты выбрал: стереть память об одном любимом фильме, чтобы посмотреть его впервые, или узнать концовку всех сериалов заранее?",
+            answerOrHint = "Посмотреть любимый фильм как в первый раз — бесценное ощущение!"
+        ),
+
+        // === БЛИЦ-ВИКТОРИНА 1-НА-1 ===
+        GameCard(
+            id = "st1",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Какая планета Солнечной системы вращается вокруг своей оси в обратную сторону по сравнению с большинством остальных?",
+            answerOrHint = "Венера! На ней Солнце встаёт на западе, а садится на востоке."
+        ),
+        GameCard(
+            id = "st2",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Какой город в мире расположен сразу на двух континентах — в Европе и в Азии?",
+            answerOrHint = "Стамбул! Пролив Босфор делит его на европейскую и азиатскую части."
+        ),
+        GameCard(
+            id = "st3",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Сколько сердец у обычного дождевого червя? Подсказка: больше одного.",
+            answerOrHint = "Пять пар (десять пульсирующих дуг-сердец)!"
+        ),
+        GameCard(
+            id = "st4",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Какую страну называют «Страной тысячи озёр», хотя на самом деле их там около 188 тысяч?",
+            answerOrHint = "Финляндия!"
+        ),
+        GameCard(
+            id = "st5",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Какой химический элемент обозначается символом Au?",
+            answerOrHint = "Золото (от латинского Aurum)!"
+        ),
+        GameCard(
+            id = "st6",
+            category = GameCategory.SOLO_TRIVIA,
+            prompt = "Блиц-вопрос: Какой самый маленький по площади независимый город-государство в мире?",
+            answerOrHint = "Ватикан — всего около 0,44 квадратных километра."
+        ),
+
+        // === УГАДАЙ ПО 3 ПОДСКАЗКАМ ===
+        GameCard(
+            id = "tc1",
+            category = GameCategory.THREE_CLUES,
+            prompt = "Угадай по 3 подсказкам: 1) Его дарят зимой и на праздники. 2) Он пахнет детством и Новым годом. 3) У него яркая оранжевая кожура. Что это?",
+            answerOrHint = "Мандарин!"
+        ),
+        GameCard(
+            id = "tc2",
+            category = GameCategory.THREE_CLUES,
+            prompt = "Угадай по 3 подсказкам: 1) Его изобрёл человек, но он лучше всего работает в темноте. 2) В нём нет ни одной страницы, но он рассказывает тысячи историй. 3) Перед ним часто едят попкорн. Что это?",
+            answerOrHint = "Кинотеатр (или киноэкран)!"
+        ),
+        GameCard(
+            id = "tc3",
+            category = GameCategory.THREE_CLUES,
+            prompt = "Угадай по 3 подсказкам: 1) Без него трудно начать утро. 2) Он бывает чёрным, с молоком или со льдом. 3) Его родина — Эфиопия. Что это?",
+            answerOrHint = "Кофе!"
+        ),
+        GameCard(
+            id = "tc4",
+            category = GameCategory.THREE_CLUES,
+            prompt = "Угадай по 3 подсказкам: 1) Он есть почти в каждой квартире, но его редко замечают, пока не сломается. 2) Внутри него всегда зима. 3) Ночью к нему тайно подходят за кусочком сыра. Что это?",
+            answerOrHint = "Холодильник!"
         )
     )
 
-    fun filtered(category: GameCategory?, allow18Plus: Boolean): List<GameCard> {
+    fun filtered(category: GameCategory?, allow18Plus: Boolean, soloOnly: Boolean = false): List<GameCard> {
         return allCards.filter { card ->
             (category == null || card.category == category) &&
-                (allow18Plus || !card.isAdult18Plus)
+                (allow18Plus || !card.isAdult18Plus) &&
+                (!soloOnly || card.category.soloFriendly)
         }
     }
 }

@@ -43,19 +43,59 @@ class PartyDirector {
         }
     }
 
+    private var soloInitiativeStep: Int = 0
+
     fun evaluateAutomaticTrigger(
         plan: PartyPlan,
         guests: List<Guest>,
         observation: TableObservation,
         elapsedMinutes: Int,
         secondsSinceLastHostSpeech: Long,
-        secondsSinceLastToast: Long
+        secondsSinceLastToast: Long,
+        soloProfile: SoloProfile = SoloProfile()
     ): DirectorDecision? {
-        // Stay unobtrusive: never interrupt too frequently
+        val sc = plan.scenario
+        val isSolo = plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING
+        val phase = computePhase(elapsedMinutes, plan.durationMinutes)
+
+        // Dedicated Solo Companion Initiative Engine (comfortable 2..20 min interval!)
+        if (isSolo) {
+            val minCooldownSec = (sc.soloInitiativeMinutes.coerceIn(2, 20)) * 60L
+            if (secondsSinceLastHostSpeech < minCooldownSec) return null
+
+            // Optional scheduled toast in solo mode (if user turned toasts ON)
+            if (sc.enableToasts && sc.toastIntervalMinutes > 0 && plan.pacingMode != PacingMode.PAUSED) {
+                val minSec = sc.toastIntervalMinutes * 60L
+                val jitter = if (sc.randomToastInterval) {
+                    val bucket = (elapsedMinutes / sc.toastIntervalMinutes.coerceAtLeast(1))
+                    1.0f + ((bucket * 37 + 13) % 55) / 100f
+                } else 1.0f
+                if (secondsSinceLastToast >= (minSec * jitter).toLong()) {
+                    return buildDecision(ActionType.TOAST, plan, guests, phase, null, observation, soloProfile)
+                }
+            }
+
+            if (!sc.soloInitiativeEnabled) return null
+
+            // Gentle, configurable conversation initiative during silence
+            if (observation.silenceSeconds >= sc.companionInitiative.silenceTriggerSec) {
+                val step = soloInitiativeStep++
+                val action = when {
+                    sc.soloAskEmotionsAndNews && (step == 0 || step % 3 == 0) -> ActionType.CHECK_IN_QUIET_GUEST
+                    sc.soloSuggestGames && step % 3 == 2 -> ActionType.GAME_ADULT
+                    sc.soloKeepConversation -> ActionType.SILENCE_BREAKER
+                    sc.soloAskEmotionsAndNews -> ActionType.CHECK_IN_QUIET_GUEST
+                    else -> return null
+                }
+                return buildDecision(action, plan, guests, phase, null, observation, soloProfile)
+            }
+            return null
+        }
+
+        // Stay unobtrusive in group mode: never interrupt too frequently
         if (secondsSinceLastHostSpeech < 50) return null
 
         val activeGuests = guests.filter { it.isPresent }
-        val phase = computePhase(elapsedMinutes, plan.durationMinutes)
         val tiredGuest = activeGuests.firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
         // Only check in on quiet guests who are present and welcome attention
         val quietGuest = activeGuests.firstOrNull { it.mood == GuestMood.QUIET && it.likesSpotlight }
@@ -77,7 +117,6 @@ class PartyDirector {
         }
 
         // 3. Toast schedule driven directly by ScenarioSettings (OFF by default; supports random range)
-        val sc = plan.scenario
         if (sc.enableToasts &&
             sc.toastIntervalMinutes > 0 &&
             plan.mode != PartyMode.KIDS &&
@@ -139,6 +178,17 @@ class PartyDirector {
     fun buildFallbackScenarioScript(plan: PartyPlan, guests: List<Guest>): String {
         val sc = plan.scenario
         val hours = (plan.durationMinutes / 60).coerceAtLeast(1)
+        if (plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING) {
+            return buildString {
+                appendLine("Уютный вечер вдвоём с собеседником ($hours ч.)")
+                appendLine("Тон: тёплый, спокойный, дружеский — без шума и официоза.")
+                appendLine()
+                appendLine("• 0:00–0:20 Начало: спокойная фоновая музыка, первый тёплый тост за тебя и отличный вечер.")
+                appendLine("• 0:20–1:10 Беседа по душам: интересные вопросы про поездки, планы, любимые фильмы и мечты.")
+                appendLine("• 1:10–1:45 Лёгкая игра 1-на-1: «Верю — не верю», «Данетки» или «Угадай фильм».")
+                append("• Финал: замедляем темп, чай/десерт, доброе напутствие на завтрашний день.")
+            }
+        }
         val names = if (guests.isEmpty()) "гости" else guests.joinToString(", ") { it.name }
         val toneLine = when {
             sc.isAdult18Plus && sc.allowSpicyJokes -> "Тон: взрослый 18+, с озорным юмором и пикантными вопросами."
@@ -181,7 +231,8 @@ class PartyDirector {
         guests: List<Guest>,
         phase: PartyPhase,
         targetGuest: Guest? = guests.randomOrNull(),
-        observation: TableObservation = TableObservation()
+        observation: TableObservation = TableObservation(),
+        soloProfile: SoloProfile = SoloProfile()
     ): DirectorDecision {
         val sc = plan.scenario
         val presentGuests = guests.filter { it.isPresent }
@@ -202,9 +253,21 @@ class PartyDirector {
             }
         }
 
+        val isSolo = plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING
         val systemPrompt = buildString {
-            append("Ты максимально доброжелательный, тактичный и ненавязчивый домашний конференсье (Тамада). ")
-            append("Главное правило: комфорт гостей превыше всего — никогда не навязывайся, не заставляй и не смущай тех, кто помечен как «НЕ дёргать» или «НЕ предлагать тосты». ")
+            if (isSolo) {
+                append("Ты тёплый, душевный, остроумный друг-собеседник для человека, который сегодня отмечает вечер или праздник один (дома или в поездке). ")
+                append("Обращайся мягко на «ты», НИКОГДА не говори «друзья», «гости» или «внимание за стол» — вы сидите уютно вдвоём. ")
+                append("Будь искренним, лёгким, поддерживай беседу, без навязчивости и пафоса. ")
+                if (soloProfile.name.isNotBlank()) append("Собеседника зовут ${soloProfile.name}. ")
+                if (soloProfile.age.isNotBlank()) append("Возраст: ${soloProfile.age}. ")
+                if (soloProfile.birthday.isNotBlank()) append("День рождения: ${soloProfile.birthday}. ")
+                if (soloProfile.eveningStyle.isNotBlank()) append("Любит проводить вечера так: ${soloProfile.eveningStyle.take(180)}. ")
+                if (soloProfile.characterAndTopics.isNotBlank()) append("О себе / характер и интересы: ${soloProfile.characterAndTopics.take(260)}. ")
+            } else {
+                append("Ты максимально доброжелательный, тактичный и ненавязчивый домашний конференсье (Тамада). ")
+                append("Главное правило: комфорт гостей превыше всего — никогда не навязывайся, не заставляй и не смущай тех, кто помечен как «НЕ дёргать» или «НЕ предлагать тосты». ")
+            }
             append("Повод: ${sc.occasion.titleRu}. Атмосфера: ${sc.atmosphere.titleRu}. Фаза: ${phase.titleRu}. ")
             append("Ограничения: ")
             append(if (sc.isAdult18Plus) "вечеринка 18+; " else "строго семейный/культурный формат без 18+; ")
@@ -226,7 +289,7 @@ class PartyDirector {
             append("Говори коротко (2–3 живых предложения), обращайся по именам, не занудствуй.")
         }
 
-        val targetName = targetGuest?.name ?: "друзья"
+        val targetName = targetGuest?.name ?: if (isSolo) "друг" else "друзья"
         val envContext = "Камера: ${observation.summaryText}. Микрофон: ${observation.audioVibeLabel} (тишина ${observation.silenceSeconds}с)."
 
         return when (actionType) {
@@ -235,21 +298,37 @@ class PartyDirector {
                 targetGuest = targetGuest,
                 voiceId = IpcConstants.Voices.TAMADA,
                 preSfxId = IpcConstants.Sfx.GLASS_CLINK,
-                postSfxId = IpcConstants.Sfx.APPLAUSE,
+                postSfxId = if (isSolo) null else IpcConstants.Sfx.APPLAUSE,
                 llmSystemPrompt = systemPrompt,
-                llmUserPrompt = "Придумай короткий тост в стиле вечера и передай слово гостю $targetName. $envContext",
-                fallbackLine = "Внимание за стол! $targetName, твоя очередь — поднимаем бокалы за тёплую компанию и отличный вечер. Твой тост!"
+                llmUserPrompt = if (isSolo) {
+                    "Скажи короткий, тёплый и душевный тост для человека, который сегодня отдыхает один (без официоза, как близкий друг, чокаясь вдвоём). $envContext"
+                } else {
+                    "Придумай короткий тост в стиле вечера и передай слово гостю $targetName. $envContext"
+                },
+                fallbackLine = if (isSolo) {
+                    "Давай чокнемся! За тебя, за спокойную голову и за то, чтобы даже вдали от суеты и шума этот вечер остался в памяти тёплым и по-настоящему твоим."
+                } else {
+                    "Внимание за стол! $targetName, твоя очередь — поднимаем бокалы за тёплую компанию и отличный вечер. Твой тост!"
+                }
             )
 
             ActionType.GAME_ADULT -> DirectorDecision(
                 actionType = actionType,
                 targetGuest = targetGuest,
                 voiceId = IpcConstants.Voices.TAMADA,
-                preSfxId = IpcConstants.Sfx.DRUMROLL,
+                preSfxId = if (isSolo) null else IpcConstants.Sfx.DRUMROLL,
                 postSfxId = null,
                 llmSystemPrompt = systemPrompt,
-                llmUserPrompt = "Предложи простую, незатейливую игру или шараду на 2 минуты, чтобы собрать и оживить гостей. Ведущий раунда: $targetName. $envContext",
-                fallbackLine = "Объявляю быструю шараду! $targetName, за 30 секунд без слов покажи «утро первого января», а остальные угадывают. Время пошло!"
+                llmUserPrompt = if (isSolo) {
+                    "Мягко предложи сыграть 1-на-1 в один короткий раунд «Верю — не верю» или загадай короткую «Данетку» / загадку про фильм. $envContext"
+                } else {
+                    "Предложи простую, незатейливую игру или шараду на 2 минуты, чтобы собрать и оживить гостей. Ведущий раунда: $targetName. $envContext"
+                },
+                fallbackLine = if (isSolo) {
+                    "Хочешь, развлечёмся на минутку? Верю или не верю: Эйфелева башня летом становится на 15 сантиметров выше, чем зимой — как думаешь?"
+                } else {
+                    "Объявляю быструю шараду! $targetName, за 30 секунд без слов покажи «утро первого января», а остальные угадывают. Время пошло!"
+                }
             )
 
             ActionType.GAME_KIDS -> DirectorDecision(
@@ -289,11 +368,19 @@ class PartyDirector {
                 actionType = actionType,
                 targetGuest = targetGuest,
                 voiceId = IpcConstants.Voices.TAMADA,
-                preSfxId = IpcConstants.Sfx.BELL,
+                preSfxId = if (isSolo) null else IpcConstants.Sfx.BELL,
                 postSfxId = null,
                 llmSystemPrompt = systemPrompt,
-                llmUserPrompt = "Гость $targetName давно молчит. Ненавязчиво и тепло вовлеки его в разговор лёгким вопросом. $envContext",
-                fallbackLine = "$targetName, ты так загадочно молчишь — расскажи за столом, какое событие этого года тебя больше всего удивило?"
+                llmUserPrompt = if (isSolo) {
+                    "По-дружески и искренне поинтересуйся, как у собеседника настроение, какие эмоции сегодня, как дела, что нового или интересного произошло в последнее время (если это праздник/ДР — тепло поздравь). $envContext"
+                } else {
+                    "Гость $targetName давно молчит. Ненавязчиво и тепло вовлеки его в разговор лёгким вопросом. $envContext"
+                },
+                fallbackLine = if (isSolo) {
+                    "Как ты вообще сегодня себя чувствуешь? Расскажи, как настроение и что самого интересного или неожиданного случилось у тебя за последнее время?"
+                } else {
+                    "$targetName, ты так загадочно молчишь — расскажи за столом, какое событие этого года тебя больше всего удивило?"
+                }
             )
 
             ActionType.PACE_SLOWDOWN_WATER -> DirectorDecision(
@@ -311,11 +398,19 @@ class PartyDirector {
                 actionType = actionType,
                 targetGuest = targetGuest,
                 voiceId = IpcConstants.Voices.TAMADA,
-                preSfxId = IpcConstants.Sfx.FANFARE,
+                preSfxId = if (isSolo) null else IpcConstants.Sfx.FANFARE,
                 postSfxId = null,
                 llmSystemPrompt = systemPrompt,
-                llmUserPrompt = "За столом повисла пауза или гости начали разбредаться. Ненавязчиво оживи стол коротким вопросом или предложением собраться. $envContext",
-                fallbackLine = "Ого, какая подозрительная тишина! Быстрый вопрос ко всем за столом: какой самый неожиданный подарок вы получали в жизни?"
+                llmUserPrompt = if (isSolo) {
+                    "Вы сидите вдвоём в спокойной паузе. Мягко и по-дружески подкинь интересную тему для разговора или лёгкий вопрос про путешествия, фильмы или мечты. $envContext"
+                } else {
+                    "За столом повисла пауза или гости начали разбредаться. Ненавязчиво оживи стол коротким вопросом или предложением собраться. $envContext"
+                },
+                fallbackLine = if (isSolo) {
+                    "Хорошо сидим! Слушай, если бы завтра можно было проснуться в любой точке мира — куда бы ты махнул первым делом?"
+                } else {
+                    "Ого, какая подозрительная тишина! Быстрый вопрос ко всем за столом: какой самый неожиданный подарок вы получали в жизни?"
+                }
             )
         }
     }

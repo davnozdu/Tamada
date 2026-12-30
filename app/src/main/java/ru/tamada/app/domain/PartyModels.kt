@@ -5,7 +5,8 @@ import java.util.UUID
 enum class PartyMode(val titleRu: String) {
     FAMILY("Семейный (взрослые + дети)"),
     ADULT("Взрослая компания"),
-    KIDS("Детский праздник")
+    KIDS("Детский праздник"),
+    SOLO_COMPANION("Один дома / в поездке (собеседник)")
 }
 
 enum class PartyOccasion(val titleRu: String) {
@@ -13,7 +14,8 @@ enum class PartyOccasion(val titleRu: String) {
     OLD_FRIENDS("Встреча старых друзей"),
     NEW_GUESTS("Новые / малознакомые гости"),
     BACHELOR_WILD("Холостяцкая / шумная вечеринка"),
-    KIDS_PARTY("Детский праздник")
+    KIDS_PARTY("Детский праздник"),
+    SOLO_EVENING("Уютный вечер наедине (день рождения / поездка)")
 }
 
 enum class PartyAtmosphere(val titleRu: String) {
@@ -29,6 +31,24 @@ enum class ToastFrequency(val titleRu: String, val intervalMinutes: Int) {
     FREQUENT("Часто (раз в 10 мин)", 10)
 }
 
+enum class CompanionInitiative(
+    val titleRu: String,
+    val defaultMinutes: Int,
+    val silenceTriggerSec: Int
+) {
+    GENTLE("Спокойный (раз в 10–15 мин)", 12, 45),
+    BALANCED("Комфортный (раз в 5–7 мин)", 5, 30),
+    PROACTIVE("Живой (раз в 2–3 мин)", 2, 20)
+}
+
+data class SoloProfile(
+    val name: String = "",
+    val age: String = "",
+    val birthday: String = "",
+    val eveningStyle: String = "",
+    val characterAndTopics: String = ""
+)
+
 data class ScenarioSettings(
     val occasion: PartyOccasion = PartyOccasion.OLD_FRIENDS,
     val atmosphere: PartyAtmosphere = PartyAtmosphere.JOYFUL,
@@ -36,6 +56,12 @@ data class ScenarioSettings(
     val toastIntervalMinutes: Int = 20,
     val randomToastInterval: Boolean = true,
     val toastFrequency: ToastFrequency = ToastFrequency.NONE,
+    val soloInitiativeEnabled: Boolean = true,
+    val soloInitiativeMinutes: Int = 5,
+    val companionInitiative: CompanionInitiative = CompanionInitiative.BALANCED,
+    val soloAskEmotionsAndNews: Boolean = true,
+    val soloKeepConversation: Boolean = true,
+    val soloSuggestGames: Boolean = true,
     val isAdult18Plus: Boolean = false,
     val allowSpicyJokes: Boolean = false,
     val allowProfanity: Boolean = false,

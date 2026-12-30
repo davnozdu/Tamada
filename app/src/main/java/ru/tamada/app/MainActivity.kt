@@ -153,7 +153,11 @@ class MainActivity : ComponentActivity() {
                                     onImportEventClick = {
                                         importEventLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                     },
-                                    onOpenRemoteMode = { rootDest = RootDestination.REMOTE_CONTROL }
+                                    onOpenRemoteMode = { rootDest = RootDestination.REMOTE_CONTROL },
+                                    onStartSoloMode = {
+                                        vm.createSoloCompanionEvent()
+                                        rootDest = RootDestination.EVENT_DETAIL
+                                    }
                                 )
                             }
                         }
@@ -284,6 +288,8 @@ class MainActivity : ComponentActivity() {
                                     ScenarioScreen(
                                         state = state,
                                         onUpdateScenario = vm::updateScenario,
+                                        onUpdateSoloProfile = vm::updateSoloProfile,
+                                        onDictatedSoloInfo = vm::appendDictatedSoloInfo,
                                         onGenerateScenario = vm::generateScenarioScript
                                     )
                                 }

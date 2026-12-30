@@ -32,6 +32,7 @@ import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.ScenarioSettings
+import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
@@ -72,6 +73,7 @@ data class TamadaUiState(
     val eventTitle: String = "Новогодний вечер",
     val savedEvents: List<EventCard> = emptyList(),
     val guestDirectory: List<Guest> = emptyList(),
+    val soloProfile: SoloProfile = SoloProfile(),
     val eventStatusMessage: String? = null,
     val plan: PartyPlan = PartyPlan(),
     val guests: List<Guest> = emptyList(),
@@ -153,6 +155,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             eventTitle = activeEvent.title,
             savedEvents = updatedEvents,
             guestDirectory = eventStorage.loadGuestDirectory(),
+            soloProfile = eventStorage.loadSoloProfile(),
             plan = activeEvent.plan,
             guests = activeEvent.guests,
             llmConfig = llmConfigStore.load(),
@@ -386,8 +389,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectGameCategory(category: GameCategory?) {
-        val allow18 = _uiState.value.plan.scenario.isAdult18Plus
-        val cards = PartyGamesCatalog.filtered(category, allow18)
+        val state = _uiState.value
+        val allow18 = state.plan.scenario.isAdult18Plus
+        val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+        val cards = PartyGamesCatalog.filtered(category, allow18, soloOnly = isSolo)
         val next = cards.firstOrNull { it.id !in playedGameCardIds } ?: cards.firstOrNull()
         _uiState.update {
             it.copy(
@@ -402,7 +408,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         state.activeGameCard?.let { playedGameCardIds.add(it.id) }
         val allow18 = state.plan.scenario.isAdult18Plus
-        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18)
+        val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18, soloOnly = isSolo)
         var unplayed = pool.filter { it.id !in playedGameCardIds }
         if (unplayed.isEmpty()) {
             playedGameCardIds.clear()
@@ -803,6 +811,38 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun createSoloCompanionEvent() {
+        val soloPlan = PartyPlan(
+            title = "Уютный вечер с собеседником",
+            mode = PartyMode.SOLO_COMPANION,
+            durationMinutes = 120,
+            scenario = ScenarioSettings(
+                occasion = ru.tamada.app.domain.PartyOccasion.SOLO_EVENING,
+                atmosphere = ru.tamada.app.domain.PartyAtmosphere.CALM,
+                enableToasts = false,
+                toastIntervalMinutes = 25,
+                randomToastInterval = true,
+                allowMusicAndDance = false,
+                hasGifts = false
+            )
+        )
+        val newCard = EventCard(
+            title = "🌙 Уютный вечер наедине",
+            plan = soloPlan
+        )
+        eventStorage.saveEvent(newCard)
+        _uiState.update {
+            it.copy(
+                activeEventId = newCard.id,
+                eventTitle = newCard.title,
+                plan = newCard.plan,
+                guests = emptyList(),
+                savedEvents = eventStorage.loadAllEvents(),
+                eventStatusMessage = "🌙 Создан режим собеседника для уютного вечера"
+            )
+        }
+    }
+
     fun deleteEvent(eventId: String) {
         eventStorage.deleteEvent(eventId)
         val remaining = eventStorage.loadAllEvents()
@@ -1188,6 +1228,19 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         persistActiveEvent()
     }
 
+    fun updateSoloProfile(profile: SoloProfile) {
+        eventStorage.saveSoloProfile(profile)
+        _uiState.update { it.copy(soloProfile = profile) }
+    }
+
+    fun appendDictatedSoloInfo(spokenText: String) {
+        val clean = spokenText.trim()
+        if (clean.isEmpty()) return
+        val current = _uiState.value.soloProfile
+        val combined = if (current.characterAndTopics.isBlank()) clean else "${current.characterAndTopics}. $clean"
+        updateSoloProfile(current.copy(characterAndTopics = combined))
+    }
+
     fun generateScenarioScript() {
         if (_uiState.value.isGeneratingScenario) return
         val state = _uiState.value
@@ -1523,19 +1576,21 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
         )
 
-        // Welcome line
-        val guestNames = _uiState.value.guests.joinToString(", ") { it.name }
-        val welcome = if (guestNames.isNotBlank()) {
-            "Всем привет! Я ваш Тамада на ближайшие ${_uiState.value.plan.durationMinutes / 60} часа. Рад видеть за столом: $guestNames! Объявляю вечер открытым!"
-        } else {
-            "Всем привет! Я ваш домашний Тамада. Ставьте меня на штатив, наполняйте бокалы — скучать сегодня не дадим!"
+        // Welcome line (adapts automatically to Solo Companion mode!)
+        val isSolo = _uiState.value.plan.mode == PartyMode.SOLO_COMPANION ||
+            _uiState.value.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+        val guestNames = _uiState.value.guests.filter { it.isPresent }.joinToString(", ") { it.name }
+        val welcome = when {
+            isSolo -> "Привет! Рад составить тебе компанию сегодня вечером. Наливай, устраивайся поудобнее — можем просто поболтать, чокнуться за хороший вечер или сыграть пару раундов в викторину."
+            guestNames.isNotBlank() -> "Всем привет! Я ваш Тамада на ближайшие ${_uiState.value.plan.durationMinutes / 60} часа. Рад видеть за столом: $guestNames! Объявляю вечер открытым!"
+            else -> "Всем привет! Я ваш домашний Тамада. Ставьте меня на штатив, наполняйте бокалы — скучать сегодня не дадим!"
         }
         speakAndLog(
             text = welcome,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+            preSfxId = if (isSolo) ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK else ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
             postSfxId = null,
-            source = "Старт вечера"
+            source = if (isSolo) "Старт (Собеседник)" else "Старт вечера"
         )
 
         partyTickerJob?.cancel()
@@ -1558,7 +1613,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     observation = state.observation,
                     elapsedMinutes = elapsedMin,
                     secondsSinceLastHostSpeech = (nowMs - lastHostSpeechAtMs) / 1000L,
-                    secondsSinceLastToast = (nowMs - lastToastAtMs) / 1000L
+                    secondsSinceLastToast = (nowMs - lastToastAtMs) / 1000L,
+                    soloProfile = state.soloProfile
                 )
                 if (decision != null) {
                     executeDecision(decision)
@@ -1713,7 +1769,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             guests = state.guests,
             phase = state.currentPhase,
             targetGuest = target,
-            observation = state.observation
+            observation = state.observation,
+            soloProfile = state.soloProfile
         )
         viewModelScope.launch {
             executeDecision(decision)

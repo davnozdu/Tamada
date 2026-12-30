@@ -267,33 +267,42 @@ fun LiveHostScreen(
             is FloorState.Idle -> Unit
         }
 
-        // Quick Host Controls
+        // Quick Host Controls (adapts cleanly for Solo Companion mode!)
+        val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AssistChip(
                 onClick = { onTriggerAction(PartyDirector.ActionType.TOAST) },
-                label = { Text("🥂 Тост") }
+                label = { Text(if (isSolo) "🥂 Чокнуться вдвоём" else "🥂 Тост") }
             )
-            AssistChip(
-                onClick = onAskOpenFloor,
-                label = { Text("🎤 Кто хочет слово?") }
-            )
-            if (state.plan.scenario.hasGifts) {
+            if (isSolo) {
                 AssistChip(
-                    onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
-                    label = { Text("🎁 Подарки") }
+                    onClick = { onTriggerAction(PartyDirector.ActionType.SILENCE_BREAKER) },
+                    label = { Text("💬 Поболтать") }
+                )
+            } else {
+                AssistChip(
+                    onClick = onAskOpenFloor,
+                    label = { Text("🎤 Кто хочет слово?") }
+                )
+                if (state.plan.scenario.hasGifts) {
+                    AssistChip(
+                        onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
+                        label = { Text("🎁 Подарки") }
+                    )
+                }
+                AssistChip(
+                    onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
+                    label = { Text("🎭 Шарада") }
+                )
+                AssistChip(
+                    onClick = { onTriggerAction(PartyDirector.ActionType.GAME_KIDS) },
+                    label = { Text("🎅 Детям") }
                 )
             }
-            AssistChip(
-                onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
-                label = { Text("🎭 Шарада") }
-            )
-            AssistChip(
-                onClick = { onTriggerAction(PartyDirector.ActionType.GAME_KIDS) },
-                label = { Text("🎅 Детям") }
-            )
             AssistChip(
                 onClick = { onTriggerAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) },
                 label = { Text("💧 Пауза") }
@@ -302,14 +311,16 @@ fun LiveHostScreen(
                 onClick = onInterruptHost,
                 label = { Text("🤫 Тихо!") }
             )
-            AssistChip(
-                onClick = onToggleSlowMode,
-                label = {
-                    Text(
-                        if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
-                    )
-                }
-            )
+            if (!isSolo) {
+                AssistChip(
+                    onClick = onToggleSlowMode,
+                    label = {
+                        Text(
+                            if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
+                        )
+                    }
+                )
+            }
         }
 
         // Skaz Live Sound & Music Director bar
