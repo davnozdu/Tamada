@@ -1,6 +1,7 @@
 package ru.tamada.app.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.CellState
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.Guest
+import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.VoiceBattleshipEngine
 import ru.tamada.app.ui.TamadaUiState
 
@@ -55,10 +57,15 @@ fun GamesScreen(
     onSendSecretToGuest: (Guest) -> Unit,
     onRollDice: (Int) -> Unit,
     onFlipCoin: () -> Unit,
-    onSpokenGameAnswer: (String) -> Unit,
+    onSpokenGameAnswer: (String, PartyLanguage?) -> Unit,
     onStartTelegramLottery: () -> Unit,
     onFinishTelegramLottery: () -> Unit,
-    onGenerateOfflinePack: () -> Unit,
+    onGenerateOfflinePack: (Int) -> Unit,
+    onGenerateFlightMegaPack: () -> Unit,
+    onStopOfflinePack: () -> Unit,
+    onToggleWikipediaFacts: (Boolean) -> Unit,
+    onImportBook: (Uri) -> Unit,
+    onClearBooks: () -> Unit,
     onStartBattleship: () -> Unit,
     onFireBattleship: (Int, Int) -> Unit
 ) {
@@ -66,13 +73,19 @@ fun GamesScreen(
     val card = state.activeGameCard
     var secretOverlayOpen by remember { mutableStateOf(false) }
     var secretRevealed by remember { mutableStateOf(false) }
+    var pendingSpeechLang by remember { mutableStateOf<PartyLanguage?>(null) }
     val voiceGameLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) {
-            onSpokenGameAnswer(spoken)
+            onSpokenGameAnswer(spoken, pendingSpeechLang)
         }
+    }
+    val bookPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportBook(uri)
     }
 
     // Fullscreen "Secret Card" mode so one guest can peek without others seeing
@@ -213,18 +226,48 @@ fun GamesScreen(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи ответ или команду («кинь кубики», «монетку», «дальше»)")
+                    val activeLangs = state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
+                    if (activeLangs.size == 1) {
+                        val lang = activeLangs.first()
+                        Button(
+                            onClick = {
+                                pendingSpeechLang = lang
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.bcp47)
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи ответ (${lang.label}) или «кинь кубики»")
+                                }
+                                runCatching { voiceGameLauncher.launch(intent) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("🎙 Ответить голосом (${lang.code.uppercase()})")
+                        }
+                    } else {
+                        Text(
+                            "🎙 Ответить голосом на своём языке (проверка работает на всех языках):",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            activeLangs.forEach { lang ->
+                                Button(
+                                    onClick = {
+                                        pendingSpeechLang = lang
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.bcp47)
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak answer (${lang.label})")
+                                        }
+                                        runCatching { voiceGameLauncher.launch(intent) }
+                                    }
+                                ) {
+                                    Text("🎙 ${lang.label}")
+                                }
                             }
-                            runCatching { voiceGameLauncher.launch(intent) }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("🎙 Ответить голосом / команда")
+                        }
                     }
 
                     if (!card.answerOrHint.isNullOrBlank()) {
@@ -312,31 +355,87 @@ fun GamesScreen(
             }
         }
 
-        // AI endless round generator + Offline Pack Generator (for cruises / trips without internet!)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = onGenerateAiRound,
-                enabled = !state.isGeneratingGameRound,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (state.isGeneratingGameRound) "✨ ..." else "✨ +1 от ИИ")
-            }
-            Button(
-                onClick = onGenerateOfflinePack,
-                enabled = !state.isGeneratingGameRound,
-                modifier = Modifier.weight(1.3f)
-            ) {
+        // AI endless round generator + Flight/Cruise Offline Pack Generator (no internet needed!)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("✈️ Запас игр в дорогу (самолёт / круиз без интернета)", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    if (state.isGeneratingGameRound) "Генерация..."
-                    else "📦 +10 раундов офлайн"
+                    state.offlinePackStatus
+                        ?: "📦 В офлайн-запасе от ИИ: ${state.customOfflineGamesCount} раундов. Генерируйте заранее — сохраняется после каждой пачки.",
+                    style = MaterialTheme.typography.bodySmall
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = state.useWikipediaFacts,
+                        onClick = { onToggleWikipediaFacts(!state.useWikipediaFacts) },
+                        label = { Text("🌐 Факты из Википедии") }
+                    )
+                    AssistChip(
+                        onClick = { bookPickerLauncher.launch(arrayOf("text/plain", "text/markdown", "*/*")) },
+                        label = { Text("📖 Загрузить книгу (.txt)") }
+                    )
+                    if (state.importedBooks.isNotEmpty()) {
+                        AssistChip(
+                            onClick = onClearBooks,
+                            label = { Text("🗑 Книги (${state.importedBooks.size})") }
+                        )
+                    }
+                }
+                if (state.importedBooks.isNotEmpty()) {
+                    Text(
+                        "📚 Загруженные источники: ${state.importedBooks.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = onGenerateAiRound,
+                        enabled = !state.isGeneratingGameRound,
+                        label = { Text("✨ +1 сейчас") }
+                    )
+                    AssistChip(
+                        onClick = { onGenerateOfflinePack(25) },
+                        enabled = !state.isGeneratingGameRound,
+                        label = { Text("📦 +25 раундов") }
+                    )
+                    AssistChip(
+                        onClick = { onGenerateOfflinePack(50) },
+                        enabled = !state.isGeneratingGameRound,
+                        label = { Text("📦 +50 раундов") }
+                    )
+                    AssistChip(
+                        onClick = { onGenerateOfflinePack(100) },
+                        enabled = !state.isGeneratingGameRound,
+                        label = { Text("📦 +100 раундов") }
+                    )
+                }
+                if (state.isGeneratingGameRound) {
+                    OutlinedButton(
+                        onClick = onStopOfflinePack,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("⏹ Стоп (уже готовое сохранено)")
+                    }
+                } else {
+                    Button(
+                        onClick = onGenerateFlightMegaPack,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("✈️ Мега-пак в дорогу (~150+ раундов по всем играм)")
+                    }
+                }
             }
         }
-        Text(
-            state.offlinePackStatus
-                ?: "📦 В офлайн-запасе от ИИ: ${state.customOfflineGamesCount} раундов (работает в круизе без интернета)",
-            style = MaterialTheme.typography.bodySmall
-        )
 
         // Voice Battleship 5x5 (1-on-1 with Tamada!)
         val bs = state.battleship

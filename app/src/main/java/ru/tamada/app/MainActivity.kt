@@ -334,10 +334,15 @@ class MainActivity : ComponentActivity() {
                                         onSendSecretToGuest = vm::sendSecretGameCardToGuest,
                                         onRollDice = vm::rollDice,
                                         onFlipCoin = vm::flipCoin,
-                                        onSpokenGameAnswer = vm::submitSpokenGameAnswer,
+                                        onSpokenGameAnswer = { spoken, lang -> vm.submitSpokenGameAnswer(spoken, lang) },
                                         onStartTelegramLottery = vm::startTelegramDiceLottery,
                                         onFinishTelegramLottery = vm::finishTelegramDiceLottery,
-                                        onGenerateOfflinePack = { vm.generateOfflineRoundsPack(10) },
+                                        onGenerateOfflinePack = { count -> vm.generateOfflineRoundsPack(count) },
+                                        onGenerateFlightMegaPack = vm::generateFlightCruiseMegaPack,
+                                        onStopOfflinePack = vm::stopOfflinePackGeneration,
+                                        onToggleWikipediaFacts = vm::setUseWikipediaFacts,
+                                        onImportBook = vm::importKnowledgeBook,
+                                        onClearBooks = vm::clearKnowledgeBooks,
                                         onStartBattleship = vm::startNewBattleship,
                                         onFireBattleship = vm::fireBattleshipAt
                                     )

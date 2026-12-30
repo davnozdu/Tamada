@@ -41,12 +41,12 @@ enum class CompanionInitiative(
     PROACTIVE("Живой (раз в 2–3 мин)", 2, 20)
 }
 
-enum class PartyLanguage(val code: String, val label: String, val promptName: String) {
-    RU("ru", "🇷🇺 Русский", "Russian"),
-    EN("en", "🇬🇧 English", "English"),
-    CS("cs", "🇨🇿 Čeština", "Czech"),
-    DE("de", "🇩🇪 Deutsch", "German"),
-    NL("nl", "🇳🇱 Nederlands", "Dutch")
+enum class PartyLanguage(val code: String, val bcp47: String, val label: String, val promptName: String) {
+    RU("ru", "ru-RU", "🇷🇺 Русский", "Russian"),
+    EN("en", "en-US", "🇬🇧 English", "English"),
+    CS("cs", "cs-CZ", "🇨🇿 Čeština", "Czech"),
+    DE("de", "de-DE", "🇩🇪 Deutsch", "German"),
+    NL("nl", "nl-NL", "🇳🇱 Nederlands", "Dutch")
 }
 
 data class SoloProfile(

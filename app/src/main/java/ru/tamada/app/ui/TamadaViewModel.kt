@@ -57,6 +57,8 @@ import ru.tamada.app.remote.TamadaBluetoothServer
 import ru.tamada.app.remote.TamadaRemoteServer
 import ru.tamada.app.storage.CustomGamesStorage
 import ru.tamada.app.storage.EventStorage
+import ru.tamada.app.storage.KnowledgeSourceManager
+import ru.tamada.app.storage.VerifiedFact
 import ru.tamada.app.update.AppUpdater
 import ru.tamada.app.update.ReleaseInfo
 import ru.tamada.app.update.UpdateCheckResult
@@ -119,6 +121,8 @@ data class TamadaUiState(
     val isGeneratingGameRound: Boolean = false,
     val customOfflineGamesCount: Int = 0,
     val offlinePackStatus: String? = null,
+    val useWikipediaFacts: Boolean = true,
+    val importedBooks: List<String> = emptyList(),
     val battleship: BattleshipState = BattleshipState(),
     val telegramConfig: TelegramConfig = TelegramConfig(),
     val telegramStatus: String? = null,
@@ -145,6 +149,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val telegramClient = TelegramBotClient()
     private val eventStorage = EventStorage(appContext)
     private val customGamesStorage = CustomGamesStorage(appContext)
+    private val knowledgeSources = KnowledgeSourceManager(appContext)
     private val remoteServer = TamadaRemoteServer(appContext)
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
@@ -168,6 +173,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             guestDirectory = eventStorage.loadGuestDirectory(),
             soloProfile = eventStorage.loadSoloProfile(),
             customOfflineGamesCount = customGamesStorage.loadAll().size,
+            importedBooks = knowledgeSources.listImportedBooks(),
             plan = activeEvent.plan,
             guests = activeEvent.guests,
             llmConfig = llmConfigStore.load(),
@@ -439,78 +445,247 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeGameCard = next, showGameAnswer = false) }
     }
 
+    fun setUseWikipediaFacts(enabled: Boolean) {
+        _uiState.update { it.copy(useWikipediaFacts = enabled) }
+    }
+
+    fun importKnowledgeBook(uri: Uri) {
+        viewModelScope.launch {
+            val res = knowledgeSources.importBookFromUri(uri)
+            val books = knowledgeSources.listImportedBooks()
+            _uiState.update {
+                it.copy(
+                    importedBooks = books,
+                    offlinePackStatus = if (res != null) {
+                        "📖 Загружена книга «${res.fileName}» (${res.chunksCount} фрагментов фактов)"
+                    } else {
+                        "⚠️ Не удалось прочитать файл (поддерживаются .txt и .md в UTF-8)"
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearKnowledgeBooks() {
+        knowledgeSources.clearImportedBooks()
+        _uiState.update {
+            it.copy(
+                importedBooks = emptyList(),
+                offlinePackStatus = "🗑 Загруженные книги удалены"
+            )
+        }
+    }
+
+    private fun isFactualCategory(cat: GameCategory): Boolean = cat in setOf(
+        GameCategory.TRUTH_OR_FAKE,
+        GameCategory.SOLO_TRIVIA,
+        GameCategory.THREE_CLUES,
+        GameCategory.TWENTY_QUESTIONS,
+        GameCategory.TEAM_VS_TEAM,
+        GameCategory.DANETKI,
+        GameCategory.GUESS_MOVIE
+    )
+
+    private suspend fun gatherVerifiedFactsForPrompt(
+        category: GameCategory,
+        langCode: String,
+        useWiki: Boolean
+    ): List<VerifiedFact> {
+        val out = mutableListOf<VerifiedFact>()
+        val bookPassages = knowledgeSources.sampleBookPassages(count = 5)
+        out.addAll(bookPassages)
+        if (useWiki && isFactualCategory(category)) {
+            val wikiFacts = knowledgeSources.fetchWikipediaFacts(langCode = langCode, count = 7)
+            out.addAll(wikiFacts)
+        }
+        return out
+    }
+
+    private var offlinePackJob: Job? = null
+
+    fun stopOfflinePackGeneration() {
+        offlinePackJob?.cancel()
+        offlinePackJob = null
+        val saved = customGamesStorage.loadAll().size
+        _uiState.update {
+            it.copy(
+                isGeneratingGameRound = false,
+                customOfflineGamesCount = saved,
+                offlinePackStatus = "⏹ Остановлено. В офлайн-запасе сохранено: $saved раундов"
+            )
+        }
+    }
+
     /**
-     * Generates a batch of 10 fresh rounds via the connected LLM and saves them permanently
-     * into custom_games.json so they work 100% offline on cruises / trips without internet!
+     * Generates a large batch (25 / 50 / 100 rounds) in safe chunks of 20 via the connected LLM
+     * and saves after every chunk into custom_games.json for 1-2h flights/cruises with no internet!
      */
-    fun generateOfflineRoundsPack(count: Int = 10) {
+    fun generateOfflineRoundsPack(count: Int = 50) {
+        if (_uiState.value.isGeneratingGameRound) return
+        val category = _uiState.value.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        launchChunkedOfflineGeneration(listOf(category to count))
+    }
+
+    /**
+     * Generates a full "Flight / Cruise Mega-Pack" (~150+ rounds across all active game categories)
+     * in one tap so a small group or solo traveler has hours of offline voice games.
+     */
+    fun generateFlightCruiseMegaPack() {
         if (_uiState.value.isGeneratingGameRound) return
         val state = _uiState.value
-        val category = state.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+        val allow18 = state.plan.scenario.isAdult18Plus
+        val categories = GameCategory.entries.filter { cat ->
+            (!isSolo || cat.soloFriendly) &&
+                (allow18 || cat != GameCategory.DRINKING_GAMES)
+        }
+        val plan = categories.map { it to 15 }
+        launchChunkedOfflineGeneration(plan)
+    }
+
+    private fun launchChunkedOfflineGeneration(plan: List<Pair<GameCategory, Int>>) {
+        val totalTarget = plan.sumOf { it.second }.coerceAtLeast(1)
+        val state = _uiState.value
         val cfg = state.llmConfig
-        viewModelScope.launch {
+        val sc = state.plan.scenario
+        val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
+        val langNote = if (langs.size > 1) {
+            val tags = langs.joinToString(" / ") { "[${it.code.uppercase()}] ..." }
+            "МУЛЬТИЯЗЫЧНАЯ КОМПАНИЯ (${langs.joinToString(" + ") { it.promptName }}): " +
+                "ОБЯЗАТЕЛЬНО пиши КАЖДЫЙ вопрос И КАЖДЫЙ ответ на ВСЕХ этих языках в формате «$tags | $tags», чтобы все гости понимали и могли отвечать на своём языке! "
+        } else {
+            "Язык: ${langs.first().promptName}. "
+        }
+
+        offlinePackJob?.cancel()
+        offlinePackJob = viewModelScope.launch {
+            var generatedSoFar = 0
+            var firstCard: GameCard? = null
+            var anySuccess = false
+
             _uiState.update {
                 it.copy(
                     isGeneratingGameRound = true,
-                    offlinePackStatus = "✨ Генерируем $count раундов «${category.titleRu}» для офлайна..."
+                    offlinePackStatus = "✈️ Готовим офлайн-запас: 0 / $totalTarget..."
                 )
             }
-            val sc = state.plan.scenario
-            val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
-            val langNote = if (langs.size > 1) {
-                "Языки компании: ${langs.joinToString(", ") { it.promptName }} (коротко дублируй на них). "
-            } else {
-                "Язык: ${langs.first().promptName}. "
-            }
-            val sys = "Ты генератор карточек для голосовых застольных игр. $langNote" +
-                "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
-                "Верни строго $count строк. Каждая строка формата: ВОПРОС | ОТВЕТ (если ответ не нужен, просто ВОПРОС). Без нумерации."
-            val usr = "Придумай $count свежих, простых и смешных раундов для игры «${category.titleRu}» (повод: ${sc.occasion.titleRu})."
 
-            val reply: String? = when (cfg.provider) {
-                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 900)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-            }
+            for ((category, targetForCat) in plan) {
+                var remaining = targetForCat
+                val recentPrompts = mutableListOf<String>()
 
-            if (reply != null) {
-                val parsed = reply.lines()
-                    .map { it.trim().trimStart('-', '*', '•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')').trim() }
-                    .filter { it.length > 10 }
-                    .map { line ->
-                        val parts = line.split("|")
-                        GameCard(
-                            id = "pack_${System.currentTimeMillis()}_${fairRandom.nextInt(10000)}",
-                            category = category,
-                            prompt = parts[0].trim(),
-                            answerOrHint = parts.getOrNull(1)?.trim()?.ifBlank { null },
-                            isAdult18Plus = sc.isAdult18Plus
-                        )
+                while (remaining > 0) {
+                    val chunkSize = remaining.coerceAtMost(20)
+                    val primaryLangCode = langs.first().code
+                    val useWiki = _uiState.value.useWikipediaFacts
+                    val needsFacts = isFactualCategory(category) && (useWiki || _uiState.value.importedBooks.isNotEmpty())
+                    val verifiedFacts = if (needsFacts) {
+                        _uiState.update {
+                            it.copy(
+                                offlinePackStatus = "📚 Подгружаем проверенные факты (Википедия/книги) для «${category.titleRu}»..."
+                            )
+                        }
+                        gatherVerifiedFactsForPrompt(category, primaryLangCode, useWiki)
+                    } else {
+                        emptyList()
                     }
-                if (parsed.isNotEmpty()) {
-                    val allCustom = customGamesStorage.appendCards(parsed)
+
                     _uiState.update {
                         it.copy(
-                            isGeneratingGameRound = false,
-                            customOfflineGamesCount = allCustom.size,
-                            activeGameCard = parsed.first(),
-                            showGameAnswer = false,
-                            offlinePackStatus = "✅ Сохранено офлайн +${parsed.size} раундов (всего в запасе: ${allCustom.size})"
+                            offlinePackStatus = "✈️ Офлайн-запас: $generatedSoFar / $totalTarget («${category.titleRu}» +$chunkSize)..."
                         )
                     }
-                    return@launch
+
+                    val avoidHint = if (recentPrompts.isNotEmpty()) {
+                        " Не повторяй темы: ${recentPrompts.takeLast(12).joinToString("; ") { it.take(35) }}."
+                    } else ""
+
+                    val factsBlock = if (verifiedFacts.isNotEmpty()) {
+                        buildString {
+                            append("\n\nПРОВЕРЕННЫЕ ИСТОЧНИКИ (используй ТОЛЬКО реальные факты отсюда, НЕ выдумывай несуществующего; для «Правда или фейк» бери реальный факт как ПРАВДУ или аккуратно искажай 1 проверяемую деталь для ФЕЙКА и в ответе указывай источник):\n")
+                            verifiedFacts.forEachIndexed { idx, f ->
+                                append("${idx + 1}. [${f.source}] ${f.text}\n")
+                            }
+                        }
+                    } else {
+                        "\nСтрогое правило: используй только общеизвестные 100% проверенные факты из науки, истории, географии и кино; не выдумывай несуществующих фактов."
+                    }
+
+                    val sys = "Ты генератор карточек для голосовых застольных игр. $langNote" +
+                        "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
+                        "Верни строго $chunkSize разных строк. Каждая строка формата: ВОПРОС | ОТВЕТ (если ответ не нужен, просто ВОПРОС; для фактовых игр укажи источник в скобках). Без нумерации."
+                    val usr = "Придумай $chunkSize свежих, простых и увлекательных раундов для игры «${category.titleRu}» " +
+                        "(повод: ${sc.occasion.titleRu}).$avoidHint$factsBlock"
+
+                    val reply: String? = when (cfg.provider) {
+                        LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                        LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
+                            is LlmResult.Success -> res.text
+                            is LlmResult.Error -> null
+                        }
+                        else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 1600)) {
+                            is LlmResult.Success -> res.text
+                            is LlmResult.Error -> null
+                        }
+                    }
+
+                    if (reply == null) {
+                        // Network or LLM error — keep everything already saved!
+                        val saved = customGamesStorage.loadAll().size
+                        _uiState.update {
+                            it.copy(
+                                isGeneratingGameRound = false,
+                                customOfflineGamesCount = saved,
+                                offlinePackStatus = if (anySuccess) {
+                                    "⚠️ Прервано на $generatedSoFar/$totalTarget, но +$generatedSoFar уже сохранено офлайн (всего: $saved)"
+                                } else {
+                                    "⚠️ Нет ответа от ИИ — проверьте подключение в ⚙️ Настройках"
+                                }
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val parsed = reply.lines()
+                        .map { it.trim().trimStart('-', '*', '•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')').trim() }
+                        .filter { it.length > 10 }
+                        .map { line ->
+                            val parts = line.split("|")
+                            GameCard(
+                                id = "pack_${System.currentTimeMillis()}_${fairRandom.nextInt(100000)}",
+                                category = category,
+                                prompt = parts[0].trim(),
+                                answerOrHint = parts.getOrNull(1)?.trim()?.ifBlank { null },
+                                isAdult18Plus = sc.isAdult18Plus
+                            )
+                        }
+
+                    if (parsed.isNotEmpty()) {
+                        anySuccess = true
+                        if (firstCard == null) firstCard = parsed.first()
+                        recentPrompts.addAll(parsed.map { it.prompt })
+                        val allCustom = customGamesStorage.appendCards(parsed)
+                        generatedSoFar += parsed.size
+                        _uiState.update {
+                            it.copy(
+                                customOfflineGamesCount = allCustom.size,
+                                offlinePackStatus = "✈️ Офлайн-запас: $generatedSoFar / $totalTarget (сохранено всего: ${allCustom.size})"
+                            )
+                        }
+                    }
+                    remaining -= chunkSize
                 }
             }
+
+            val finalTotal = customGamesStorage.loadAll().size
             _uiState.update {
                 it.copy(
                     isGeneratingGameRound = false,
-                    offlinePackStatus = "⚠️ Нет ответа от ИИ — проверьте подключение в ⚙️ Настройках"
+                    customOfflineGamesCount = finalTotal,
+                    activeGameCard = firstCard ?: it.activeGameCard,
+                    showGameAnswer = false,
+                    offlinePackStatus = "✅ Готово в дорогу! Добавлено +$generatedSoFar раундов (всего в офлайн-запасе: $finalTotal)"
                 )
             }
         }
@@ -549,11 +724,36 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun speakActiveGameCard() {
         val card = _uiState.value.activeGameCard ?: return
+        val langs = _uiState.value.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
         val voice = if (card.category == GameCategory.KIDS_RIDDLES) {
             ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ
         } else {
             ru.tamada.ipc.IpcConstants.Voices.TAMADA
         }
+
+        // If multilingual party and this built-in card isn't translated yet, translate on-the-fly!
+        val needsTranslation = langs.size > 1 && langs.any { l ->
+            l != ru.tamada.app.domain.PartyLanguage.RU && !card.prompt.contains("[${l.code.uppercase()}]")
+        }
+        if (needsTranslation) {
+            viewModelScope.launch {
+                val translatedPrompt = translateTextToPartyLanguages(card.prompt, langs) ?: card.prompt
+                val translatedAnswer = card.answerOrHint?.let { ans ->
+                    translateTextToPartyLanguages(ans, langs) ?: ans
+                }
+                val updated = card.copy(prompt = translatedPrompt, answerOrHint = translatedAnswer)
+                _uiState.update { it.copy(activeGameCard = updated) }
+                speakAndLog(
+                    text = updated.prompt,
+                    voiceId = voice,
+                    preSfxId = updated.preSfxId,
+                    postSfxId = null,
+                    source = "Игра (${langs.joinToString("+") { it.code.uppercase() }})"
+                )
+            }
+            return
+        }
+
         speakAndLog(
             text = card.prompt,
             voiceId = voice,
@@ -566,7 +766,29 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun revealAndSpeakGameAnswer() {
         val card = _uiState.value.activeGameCard ?: return
         val answer = card.answerOrHint ?: return
+        val langs = _uiState.value.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
         _uiState.update { it.copy(showGameAnswer = true) }
+
+        val needsTranslation = langs.size > 1 && langs.any { l ->
+            l != ru.tamada.app.domain.PartyLanguage.RU && !answer.contains("[${l.code.uppercase()}]")
+        }
+        if (needsTranslation) {
+            viewModelScope.launch {
+                val translated = translateTextToPartyLanguages(answer, langs) ?: answer
+                _uiState.update { st ->
+                    st.copy(activeGameCard = st.activeGameCard?.copy(answerOrHint = translated))
+                }
+                speakAndLog(
+                    text = translated,
+                    voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                    preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+                    postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+                    source = "Ответ (${langs.joinToString("+") { it.code.uppercase() }})"
+                )
+            }
+            return
+        }
+
         speakAndLog(
             text = answer,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -574,6 +796,26 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
             source = "Ответ: ${card.category.titleRu}"
         )
+    }
+
+    private suspend fun translateTextToPartyLanguages(
+        text: String,
+        langs: List<ru.tamada.app.domain.PartyLanguage>
+    ): String? {
+        val cfg = _uiState.value.llmConfig
+        val fmt = langs.joinToString(" / ") { "[${it.code.uppercase()}] перевод на ${it.promptName}" }
+        val sys = "Ты синхронный переводчик ведущего вечеринки. Верни переданный текст на всех языках компании в одну строку строго в формате: $fmt. Без лишних пояснений."
+        return when (cfg.provider) {
+            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, text)
+            LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, text, ReasoningEffort.NONE)) {
+                is LlmResult.Success -> res.text
+                is LlmResult.Error -> null
+            }
+            else -> when (val res = openAiClient.generate(cfg, sys, text, maxTokens = 260)) {
+                is LlmResult.Success -> res.text
+                is LlmResult.Error -> null
+            }
+        }
     }
 
     fun generateAiGameRound() {
@@ -716,18 +958,30 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         return false
     }
 
-    fun submitSpokenGameAnswer(spokenText: String) {
+    fun submitSpokenGameAnswer(
+        spokenText: String,
+        spokenLang: ru.tamada.app.domain.PartyLanguage? = null
+    ) {
         if (handleVoiceGameCommand(spokenText)) return
         val card = _uiState.value.activeGameCard ?: return
         val cfg = _uiState.value.llmConfig
+        val langs = _uiState.value.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
         _uiState.update { it.copy(showGameAnswer = true) }
 
         viewModelScope.launch {
+            val langReplyInstruction = if (langs.size > 1) {
+                "Компания мультиязычная (${langs.joinToString(" + ") { it.promptName }}). " +
+                    "Игрок мог ответить на ЛЮБОМ из этих языков (${spokenLang?.promptName ?: "авто"}) — проверь ответ по смыслу независимо от языка! " +
+                    "Ответь коротко (1 предложение на каждый язык) на ВСЕХ языках компании: ${langs.joinToString(" / ") { "[${it.code.uppercase()}] ..." }}."
+            } else {
+                "Ответь за 1–2 живых предложения на языке ${langs.first().promptName}."
+            }
+
             val sys = "Ты доброжелательный, весёлый голосовой ведущий игры «${card.category.titleRu}». " +
-                "Оцени устный ответ игрока за 1–2 живых предложения на русском: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ."
+                "Оцени устный ответ игрока: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ. $langReplyInstruction"
             val usr = "Задание было: ${card.prompt}\n" +
                 "Эталонный ответ/подсказка: ${card.answerOrHint ?: "творческий ответ без жёсткого эталона"}\n" +
-                "Игрок ответил голосом: «$spokenText»."
+                "Игрок ответил голосом (${spokenLang?.code?.uppercase() ?: "AUTO"}): «$spokenText»."
 
             val reply: String? = when (cfg.provider) {
                 LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
@@ -735,27 +989,46 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     is LlmResult.Success -> res.text
                     is LlmResult.Error -> null
                 }
-                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 120)) {
+                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 220)) {
                     is LlmResult.Success -> res.text
                     is LlmResult.Error -> null
                 }
             }
 
-            val finalReply = reply ?: buildString {
-                append("Принято! Ты сказал: «$spokenText». ")
-                if (!card.answerOrHint.isNullOrBlank()) {
-                    append(card.answerOrHint)
-                } else {
-                    append("Отличный вариант — засчитано!")
-                }
-            }
+            val finalReply = reply ?: evaluateMultilingualOfflineAnswer(spokenText, card)
             speakAndLog(
                 text = finalReply,
                 voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
                 preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
                 postSfxId = null,
-                source = "Голосовой ответ"
+                source = "Голосовой ответ (${spokenLang?.code?.uppercase() ?: "AUTO"})"
             )
+        }
+    }
+
+    private fun evaluateMultilingualOfflineAnswer(spokenText: String, card: GameCard): String {
+        val lowSpoken = spokenText.lowercase()
+        val ans = card.answerOrHint.orEmpty()
+        val lowAns = ans.lowercase()
+
+        val trueWords = listOf("да", "правда", "верю", "верно", "ja", "waar", "klopt", "yes", "true", "ano", "stimmt", "richtig")
+        val falseWords = listOf("нет", "ложь", "фейк", "не верю", "nee", "niet waar", "onwaar", "no", "false", "fake", "nein", "falsch", "ne")
+
+        val spokeTrue = trueWords.any { lowSpoken.contains(it) }
+        val spokeFalse = falseWords.any { lowSpoken.contains(it) }
+        val ansTrue = listOf("правда", "waar", "true", "верно").any { lowAns.contains(it) } &&
+            !listOf("фейк", "ложь", "niet waar", "onwaar", "false").any { lowAns.contains(it) }
+        val ansFalse = listOf("фейк", "ложь", "niet waar", "onwaar", "false").any { lowAns.contains(it) }
+
+        return when {
+            (spokeTrue && ansTrue) || (spokeFalse && ansFalse) ->
+                "🎉 В точку! / Correct! / Precies! «$spokenText» — $ans"
+            (spokeTrue && ansFalse) || (spokeFalse && ansTrue) ->
+                "😄 Почти! / Bijna! «$spokenText» — $ans"
+            ans.isNotBlank() ->
+                "Принято («$spokenText»)! $ans"
+            else ->
+                "Принято! «$spokenText» — отличный ответ!"
         }
     }
 
@@ -2600,6 +2873,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         partyTickerJob?.cancel()
         telegramOnboardingJob?.cancel()
+        offlinePackJob?.cancel()
         remoteServer.stop()
         bluetoothServer.stop()
         localAudioAnalyzer.stop()

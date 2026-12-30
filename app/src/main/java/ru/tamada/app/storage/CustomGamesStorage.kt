@@ -43,7 +43,10 @@ class CustomGamesStorage(context: Context) {
     }
 
     fun appendCards(newCards: List<GameCard>): List<GameCard> {
-        val merged = loadAll() + newCards
+        val existing = loadAll()
+        val seenPrompts = existing.map { it.prompt.trim().lowercase() }.toMutableSet()
+        val uniqueNew = newCards.filter { seenPrompts.add(it.prompt.trim().lowercase()) }
+        val merged = existing + uniqueNew
         val arr = JSONArray()
         merged.forEach { c ->
             arr.put(JSONObject().apply {
