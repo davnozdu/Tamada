@@ -1,5 +1,6 @@
 package ru.tamada.app.ui.screens
 
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -29,7 +30,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,6 +55,7 @@ fun LiveHostScreen(
     state: TamadaUiState,
     hasCameraPermission: Boolean,
     onVisionMetrics: (Float, Float, String) -> Unit,
+    onVisionSnapshot: (String) -> Unit,
     onTriggerAction: (PartyDirector.ActionType) -> Unit,
     onCycleGuestMood: (String) -> Unit,
     onToggleSlowMode: () -> Unit,
@@ -107,13 +113,15 @@ fun LiveHostScreen(
             }
         }
 
-        // CameraX tripod preview + live telemetry
+        // CameraX tripod preview + optical zoom controls + live telemetry
         if (hasCameraPermission) {
             TripodCameraPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(170.dp),
-                onVisionMetrics = onVisionMetrics
+                snapshotIntervalMs = state.llmConfig.visionIntervalSeconds * 1000L,
+                onVisionMetrics = onVisionMetrics,
+                onVisionSnapshot = onVisionSnapshot
             )
         } else {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -205,43 +213,80 @@ fun LiveHostScreen(
 @Composable
 private fun TripodCameraPreview(
     modifier: Modifier = Modifier,
-    onVisionMetrics: (Float, Float, String) -> Unit
+    snapshotIntervalMs: Long,
+    onVisionMetrics: (Float, Float, String) -> Unit,
+    onVisionSnapshot: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
 
     DisposableEffect(Unit) {
         onDispose { analysisExecutor.shutdown() }
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            val previewView = PreviewView(ctx)
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-            cameraProviderFuture.addListener({
-                val provider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also {
-                        it.setAnalyzer(analysisExecutor, TableVisionAnalyzer(onMetrics = onVisionMetrics))
+    Box(modifier = modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                val previewView = PreviewView(ctx)
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                cameraProviderFuture.addListener({
+                    val provider = cameraProviderFuture.get()
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
                     }
-                val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                }
-                runCatching {
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                }
-            }, ContextCompat.getMainExecutor(ctx))
-            previewView
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also {
+                            it.setAnalyzer(
+                                analysisExecutor,
+                                TableVisionAnalyzer(
+                                    snapshotIntervalMsProvider = { snapshotIntervalMs },
+                                    onMetrics = onVisionMetrics,
+                                    onSnapshotBase64 = onVisionSnapshot
+                                )
+                            )
+                        }
+                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    runCatching {
+                        provider.unbindAll()
+                        boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                    }
+                }, ContextCompat.getMainExecutor(ctx))
+                previewView
+            }
+        )
+
+        // Optical zoom overlay buttons (1x / 2x / 3x)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(1f, 2f, 3f).forEach { targetZoom ->
+                AssistChip(
+                    onClick = {
+                        val maxZoom = boundCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 3f
+                        val clamped = targetZoom.coerceAtMost(maxZoom)
+                        zoomRatio = clamped
+                        boundCamera?.cameraControl?.setZoomRatio(clamped)
+                    },
+                    label = {
+                        Text(
+                            if (zoomRatio == targetZoom) "[${targetZoom.toInt()}x]" else "${targetZoom.toInt()}x"
+                        )
+                    }
+                )
+            }
         }
-    )
+    }
 }

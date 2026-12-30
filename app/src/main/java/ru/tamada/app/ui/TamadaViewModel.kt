@@ -30,7 +30,9 @@ import ru.tamada.app.llm.LlmConfig
 import ru.tamada.app.llm.LlmConfigStore
 import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.llm.LlmResult
+import ru.tamada.app.llm.ModelsFetchResult
 import ru.tamada.app.llm.OpenAiCompatibleClient
+import ru.tamada.app.llm.ReasoningEffort
 import java.io.File
 
 data class TamadaUiState(
@@ -49,8 +51,11 @@ data class TamadaUiState(
     val recordingSecondsLeft: Int = 0,
     val dimScreenForTripod: Boolean = false,
     val llmConfig: LlmConfig = LlmConfig(),
+    val availableModels: List<String> = emptyList(),
+    val isFetchingModels: Boolean = false,
     val llmTestStatus: String? = null,
-    val isTestingLlm: Boolean = false
+    val isTestingLlm: Boolean = false,
+    val visionAiSummary: String? = null
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -69,6 +74,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private var lastHostSpeechAtMs: Long = 0L
     private var lastToastAtMs: Long = 0L
     private var mediaRecorder: MediaRecorder? = null
+    private var latestSnapshotBase64: String? = null
+    private var isAnalyzingVision: Boolean = false
 
     init {
         skazClient.connect()
@@ -141,7 +148,53 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             model = provider.defaultModel
         )
         llmConfigStore.save(updated)
-        _uiState.update { it.copy(llmConfig = updated, llmTestStatus = null) }
+        _uiState.update { it.copy(llmConfig = updated, availableModels = emptyList(), llmTestStatus = null) }
+    }
+
+    fun updateReasoningEffort(effort: ReasoningEffort) {
+        val updated = _uiState.value.llmConfig.copy(reasoningEffort = effort)
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun updateCloudVisionEnabled(enabled: Boolean) {
+        val updated = _uiState.value.llmConfig.copy(enableCloudVision = enabled)
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun updateVisionIntervalSeconds(seconds: Int) {
+        val updated = _uiState.value.llmConfig.copy(visionIntervalSeconds = seconds.coerceIn(10, 60))
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun fetchAvailableModels() {
+        if (_uiState.value.isFetchingModels) return
+        val cfg = _uiState.value.llmConfig
+        if (cfg.provider == LlmProviderType.RAYA_LOCAL) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingModels = true, llmTestStatus = "Загрузка списка моделей...") }
+            when (val res = openAiClient.fetchModels(cfg)) {
+                is ModelsFetchResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            availableModels = res.models,
+                            llmTestStatus = "✅ Загружено моделей: ${res.models.size}"
+                        )
+                    }
+                }
+                is ModelsFetchResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            llmTestStatus = "❌ Не удалось загрузить модели: ${res.message}"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun updateLlmBaseUrl(url: String) {
@@ -325,14 +378,51 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateVisionMetrics(luminance: Float, motionScore: Float, summary: String) {
         _uiState.update { state ->
+            val displaySummary = state.visionAiSummary?.let { "$it ($summary)" } ?: summary
             state.copy(
                 observation = state.observation.copy(
                     timestampMs = System.currentTimeMillis(),
                     averageLuminance = luminance,
                     motionScore = motionScore,
-                    summaryText = summary
+                    summaryText = displaySummary
                 )
             )
+        }
+    }
+
+    fun onVisionSnapshot(base64Jpeg: String) {
+        latestSnapshotBase64 = base64Jpeg
+        val state = _uiState.value
+        val cfg = state.llmConfig
+        if (!state.isLive || !cfg.enableCloudVision || !cfg.provider.supportsVision || isAnalyzingVision) {
+            return
+        }
+        if (cfg.provider == LlmProviderType.RAYA_LOCAL) return
+        if (cfg.provider.requiresApiKey && cfg.apiKey.isBlank()) return
+
+        isAnalyzingVision = true
+        viewModelScope.launch {
+            try {
+                val res = openAiClient.generate(
+                    config = cfg.copy(reasoningEffort = ReasoningEffort.NONE),
+                    systemPrompt = "Ты глаза домашнего Тамады. Опиши кадр со стола за 1 короткое предложение на русском (макс 18 слов): сколько людей видно, их настроение (бодрые/устали/смотрят в телефон), не пустеет ли стол.",
+                    userPrompt = "Что сейчас происходит за столом?",
+                    imageBase64Jpeg = base64Jpeg,
+                    imageDetail = "low",
+                    maxTokens = 70,
+                    temperature = 0.3
+                )
+                if (res is LlmResult.Success) {
+                    _uiState.update { st ->
+                        st.copy(
+                            visionAiSummary = res.text,
+                            observation = st.observation.copy(summaryText = res.text)
+                        )
+                    }
+                }
+            } finally {
+                isAnalyzingVision = false
+            }
         }
     }
 
@@ -427,10 +517,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         var source = "Локальный сценарий"
 
         if (cfg.provider != LlmProviderType.RAYA_LOCAL) {
+            val attachedImage = if (cfg.enableCloudVision && cfg.provider.supportsVision) {
+                latestSnapshotBase64
+            } else {
+                null
+            }
             when (val res = openAiClient.generate(
                 config = cfg,
                 systemPrompt = decision.llmSystemPrompt,
-                userPrompt = decision.llmUserPrompt
+                userPrompt = decision.llmUserPrompt,
+                imageBase64Jpeg = attachedImage,
+                imageDetail = "low"
             )) {
                 is LlmResult.Success -> {
                     line = res.text

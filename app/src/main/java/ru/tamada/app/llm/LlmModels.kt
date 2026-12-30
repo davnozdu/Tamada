@@ -44,14 +44,29 @@ enum class LlmProviderType(
     )
 }
 
+enum class ReasoningEffort(val apiValue: String?, val titleRu: String) {
+    NONE(null, "Авто / Выкл"),
+    LOW("low", "Низкий"),
+    MEDIUM("medium", "Средний"),
+    HIGH("high", "Высокий")
+}
+
 data class LlmConfig(
     val provider: LlmProviderType = LlmProviderType.OPENAI_CHATGPT,
     val baseUrl: String = LlmProviderType.OPENAI_CHATGPT.defaultBaseUrl,
     val model: String = LlmProviderType.OPENAI_CHATGPT.defaultModel,
-    val apiKey: String = ""
+    val apiKey: String = "",
+    val reasoningEffort: ReasoningEffort = ReasoningEffort.NONE,
+    val enableCloudVision: Boolean = true,
+    val visionIntervalSeconds: Int = 15
 )
 
 sealed interface LlmResult {
     data class Success(val text: String, val providerLabel: String) : LlmResult
     data class Error(val message: String) : LlmResult
+}
+
+sealed interface ModelsFetchResult {
+    data class Success(val models: List<String>) : ModelsFetchResult
+    data class Error(val message: String) : ModelsFetchResult
 }

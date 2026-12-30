@@ -1,20 +1,26 @@
 package ru.tamada.app.vision
 
+import android.graphics.Bitmap
+import android.util.Base64
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /**
- * Thermal-friendly CameraX analyzer (~1 FPS).
- * Computes room lighting and motion/activity score directly on the Y-plane with almost zero CPU.
- * Extension hook: plug in MediaPipe Pose/Face + MobileFaceNet embeddings + periodic VLM snapshot here.
+ * Thermal-friendly CameraX analyzer (~1 FPS for cheap luminance/motion metrics)
+ * plus periodic 512px JPEG snapshot capture (e.g., every 10-30s) for multimodal
+ * Vision LLMs (ChatGPT / Gemini) using detail="low" (~85 tokens/frame on OpenAI).
  */
 class TableVisionAnalyzer(
     private val minIntervalMs: Long = 1000L,
-    private val onMetrics: (luminance: Float, motionScore: Float, summary: String) -> Unit
+    private val snapshotIntervalMsProvider: () -> Long = { 15_000L },
+    private val onMetrics: (luminance: Float, motionScore: Float, summary: String) -> Unit,
+    private val onSnapshotBase64: (String) -> Unit = {}
 ) : ImageAnalysis.Analyzer {
 
     private var lastAnalyzedAtMs = 0L
+    private var lastSnapshotAtMs = 0L
     private var previousSample: ByteArray? = null
 
     override fun analyze(image: ImageProxy) {
@@ -70,8 +76,41 @@ class TableVisionAnalyzer(
             }
 
             onMetrics(avgLuma, motion, "$activityDesc, $lightDesc")
+
+            // Periodic low-res JPEG snapshot for multimodal Vision (ChatGPT / Gemini)
+            val snapshotInterval = snapshotIntervalMsProvider().coerceAtLeast(5_000L)
+            if (now - lastSnapshotAtMs >= snapshotInterval) {
+                lastSnapshotAtMs = now
+                val base64 = encodeCompactJpegBase64(image)
+                if (base64 != null) {
+                    onSnapshotBase64(base64)
+                }
+            }
         } finally {
             image.close()
         }
+    }
+
+    private fun encodeCompactJpegBase64(image: ImageProxy): String? {
+        return runCatching {
+            val bitmap = image.toBitmap()
+            val maxSide = 512
+            val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrNull()
     }
 }

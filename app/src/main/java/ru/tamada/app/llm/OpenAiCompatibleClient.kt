@@ -11,20 +11,70 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Lightweight, dependency-free OpenAI-compatible Chat Completions client.
- * Works uniformly with:
+ * Lightweight, dependency-free OpenAI-compatible Chat Completions + Models client.
+ * Supports:
  * - ChatGPT / OpenAI (https://api.openai.com/v1)
  * - DeepSeek (https://api.deepseek.com/v1)
  * - Google Gemini OpenAI-compatible endpoint (https://generativelanguage.googleapis.com/v1beta/openai)
  * - Custom local/remote OpenAI-compatible endpoints (Ollama, LM Studio, vLLM, OpenRouter, etc.)
+ * - Optional reasoning_effort ("low" / "medium" / "high")
+ * - Token-efficient low-detail Vision snapshots (~85 tokens per 512px frame on OpenAI)
  */
 class OpenAiCompatibleClient {
+
+    suspend fun fetchModels(config: LlmConfig): ModelsFetchResult = withContext(Dispatchers.IO) {
+        val baseUrl = config.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+        if (baseUrl.isEmpty()) {
+            return@withContext ModelsFetchResult.Error("Не указан Base URL")
+        }
+        val endpoint = "$baseUrl/models"
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 12_000
+                if (config.apiKey.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+            }.orEmpty()
+
+            if (code !in 200..299) {
+                return@withContext ModelsFetchResult.Error("HTTP $code")
+            }
+
+            val data = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+            val models = buildList {
+                for (i in 0 until data.length()) {
+                    val id = data.optJSONObject(i)?.optString("id").orEmpty()
+                    if (id.isNotBlank()) add(id)
+                }
+            }.sorted()
+
+            if (models.isEmpty()) {
+                ModelsFetchResult.Error("Список моделей пуст")
+            } else {
+                ModelsFetchResult.Success(models)
+            }
+        } catch (e: Exception) {
+            ModelsFetchResult.Error(e.message ?: "Ошибка загрузки моделей")
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     suspend fun generate(
         config: LlmConfig,
         systemPrompt: String,
         userPrompt: String,
         imageBase64Jpeg: String? = null,
+        imageDetail: String = "low",
         maxTokens: Int = 220,
         temperature: Double = 0.85
     ): LlmResult = withContext(Dispatchers.IO) {
@@ -54,6 +104,7 @@ class OpenAiCompatibleClient {
                         put("type", "image_url")
                         put("image_url", JSONObject().apply {
                             put("url", "data:image/jpeg;base64,$imageBase64Jpeg")
+                            put("detail", imageDetail)
                         })
                     })
                 }
@@ -65,8 +116,14 @@ class OpenAiCompatibleClient {
 
         val body = JSONObject().apply {
             put("model", config.model.trim().ifEmpty { config.provider.defaultModel })
-            put("temperature", temperature)
-            put("max_tokens", maxTokens)
+            val effort = config.reasoningEffort.apiValue
+            if (effort != null) {
+                put("reasoning_effort", effort)
+                put("max_completion_tokens", maxTokens.coerceAtLeast(320))
+            } else {
+                put("temperature", temperature)
+                put("max_tokens", maxTokens)
+            }
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -81,7 +138,7 @@ class OpenAiCompatibleClient {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 10_000
-                readTimeout = 20_000
+                readTimeout = 25_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 if (config.apiKey.isNotBlank()) {

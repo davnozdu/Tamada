@@ -78,6 +78,10 @@ class MainActivity : ComponentActivity() {
                                 onUpdateLlmBaseUrl = vm::updateLlmBaseUrl,
                                 onUpdateLlmModel = vm::updateLlmModel,
                                 onUpdateLlmApiKey = vm::updateLlmApiKey,
+                                onSelectReasoningEffort = vm::updateReasoningEffort,
+                                onToggleCloudVision = vm::updateCloudVisionEnabled,
+                                onSelectVisionInterval = vm::updateVisionIntervalSeconds,
+                                onFetchModels = vm::fetchAvailableModels,
                                 onTestLlm = vm::testLlmConnection,
                                 onNextToGuests = { navController.navigate("guests") }
                             )
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 hasCameraPermission = hasCameraPermission,
                                 onVisionMetrics = vm::updateVisionMetrics,
+                                onVisionSnapshot = vm::onVisionSnapshot,
                                 onTriggerAction = vm::triggerAction,
                                 onCycleGuestMood = vm::cycleGuestMood,
                                 onToggleSlowMode = {

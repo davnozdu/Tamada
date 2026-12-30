@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.llm.LlmProviderType
+import ru.tamada.app.llm.ReasoningEffort
 import ru.tamada.app.ui.TamadaUiState
 import kotlin.math.roundToInt
 
@@ -50,6 +52,10 @@ fun SetupScreen(
     onUpdateLlmBaseUrl: (String) -> Unit,
     onUpdateLlmModel: (String) -> Unit,
     onUpdateLlmApiKey: (String) -> Unit,
+    onSelectReasoningEffort: (ReasoningEffort) -> Unit,
+    onToggleCloudVision: (Boolean) -> Unit,
+    onSelectVisionInterval: (Int) -> Unit,
+    onFetchModels: () -> Unit,
     onTestLlm: () -> Unit,
     onNextToGuests: () -> Unit
 ) {
@@ -126,13 +132,75 @@ fun SetupScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (state.availableModels.isNotEmpty()) {
+                        Text("Доступные модели (нажмите для выбора):", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            state.availableModels.take(12).forEach { modelId ->
+                                FilterChip(
+                                    selected = state.llmConfig.model == modelId,
+                                    onClick = { onUpdateLlmModel(modelId) },
+                                    label = { Text(modelId) }
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Уровень мышления (reasoning_effort):", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReasoningEffort.entries.forEach { effort ->
+                            FilterChip(
+                                selected = state.llmConfig.reasoningEffort == effort,
+                                onClick = { onSelectReasoningEffort(effort) },
+                                label = { Text(effort.titleRu) }
+                            )
+                        }
+                    }
+
+                    if (state.llmConfig.provider.supportsVision) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = state.llmConfig.enableCloudVision,
+                                onCheckedChange = onToggleCloudVision
+                            )
+                            Text("Анализ фото стола через Vision (512px, экономно)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (state.llmConfig.enableCloudVision) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(10, 15, 30).forEach { sec ->
+                                    FilterChip(
+                                        selected = state.llmConfig.visionIntervalSeconds == sec,
+                                        onClick = { onSelectVisionInterval(sec) },
+                                        label = { Text("Кадр раз в $sec сек") }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
+                        OutlinedButton(
+                            onClick = onFetchModels,
+                            enabled = !state.isFetchingModels
+                        ) {
+                            Text(if (state.isFetchingModels) "Загрузка..." else "Загрузить модели")
+                        }
+                    }
                     OutlinedButton(
                         onClick = onTestLlm,
                         enabled = !state.isTestingLlm
