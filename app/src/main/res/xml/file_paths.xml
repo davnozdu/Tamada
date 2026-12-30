@@ -2,4 +2,5 @@
 <paths>
     <files-path name="guest_samples" path="guest_samples/" />
     <cache-path name="vision_frames" path="vision_frames/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

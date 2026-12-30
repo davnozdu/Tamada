@@ -57,6 +57,8 @@ fun SetupScreen(
     onSelectVisionInterval: (Int) -> Unit,
     onFetchModels: () -> Unit,
     onTestLlm: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onNextToGuests: () -> Unit
 ) {
     Column(
@@ -273,7 +275,43 @@ fun SetupScreen(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
+
+        // Auto-update card (GitHub Releases)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Обновления (GitHub Releases)", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(
+                        onClick = onCheckUpdate,
+                        enabled = !state.isCheckingUpdate
+                    ) {
+                        Text(if (state.isCheckingUpdate) "Проверка..." else "Проверить")
+                    }
+                }
+                state.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                val update = state.availableUpdate
+                if (update != null && update.apkDownloadUrl != null) {
+                    Button(
+                        onClick = onInstallUpdate,
+                        enabled = state.updateDownloadProgress == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val pct = state.updateDownloadProgress
+                        Text(if (pct != null) "Загрузка: $pct%" else "Скачать и установить ${update.tagName}")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
         Button(
             onClick = onNextToGuests,
             modifier = Modifier.fillMaxWidth()

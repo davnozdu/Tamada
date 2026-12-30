@@ -33,6 +33,9 @@ import ru.tamada.app.llm.LlmResult
 import ru.tamada.app.llm.ModelsFetchResult
 import ru.tamada.app.llm.OpenAiCompatibleClient
 import ru.tamada.app.llm.ReasoningEffort
+import ru.tamada.app.update.AppUpdater
+import ru.tamada.app.update.ReleaseInfo
+import ru.tamada.app.update.UpdateCheckResult
 import java.io.File
 
 data class TamadaUiState(
@@ -55,7 +58,11 @@ data class TamadaUiState(
     val isFetchingModels: Boolean = false,
     val llmTestStatus: String? = null,
     val isTestingLlm: Boolean = false,
-    val visionAiSummary: String? = null
+    val visionAiSummary: String? = null,
+    val availableUpdate: ReleaseInfo? = null,
+    val updateStatus: String? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateDownloadProgress: Int? = null
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,6 +72,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val rayaClient = RayaIpcClient(appContext)
     private val llmConfigStore = LlmConfigStore(appContext)
     private val openAiClient = OpenAiCompatibleClient()
+    private val appUpdater = AppUpdater(appContext)
     private val director = PartyDirector()
 
     private val _uiState = MutableStateFlow(TamadaUiState(llmConfig = llmConfigStore.load()))
@@ -138,6 +146,62 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun reconnectIpc() {
         skazClient.connect()
         rayaClient.connect()
+    }
+
+    fun checkForAppUpdate() {
+        if (_uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true, updateStatus = "Проверяем обновления на GitHub...") }
+            when (val res = appUpdater.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = res.release,
+                            updateStatus = "🆕 Доступна версия ${res.release.tagName}"
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            updateStatus = "✅ Установлена актуальная версия (${res.currentVersion})"
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatus = "⚠️ Не удалось проверить: ${res.message}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val apkUrl = _uiState.value.availableUpdate?.apkDownloadUrl ?: return
+        if (_uiState.value.updateDownloadProgress != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateDownloadProgress = 0, updateStatus = "Скачиваем обновление...") }
+            val result = appUpdater.downloadAndInstall(apkUrl) { pct ->
+                _uiState.update { it.copy(updateDownloadProgress = pct) }
+            }
+            _uiState.update {
+                it.copy(
+                    updateDownloadProgress = null,
+                    updateStatus = if (result.isSuccess) {
+                        "📦 Установщик запущен"
+                    } else {
+                        "❌ Ошибка загрузки: ${result.exceptionOrNull()?.message}"
+                    }
+                )
+            }
+        }
     }
 
     fun selectLlmProvider(provider: LlmProviderType) {

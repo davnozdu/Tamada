@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectVisionInterval = vm::updateVisionIntervalSeconds,
                                 onFetchModels = vm::fetchAvailableModels,
                                 onTestLlm = vm::testLlmConnection,
+                                onCheckUpdate = vm::checkForAppUpdate,
+                                onInstallUpdate = vm::downloadAndInstallUpdate,
                                 onNextToGuests = { navController.navigate("guests") }
                             )
                         }
