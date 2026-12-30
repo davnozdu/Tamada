@@ -1,6 +1,9 @@
 package ru.tamada.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -20,9 +24,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.GameCategory
+import ru.tamada.app.domain.Guest
 import ru.tamada.app.ui.TamadaUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -34,10 +45,57 @@ fun GamesScreen(
     onSpeakCurrentCard: () -> Unit,
     onRevealAndSpeakAnswer: () -> Unit,
     onGenerateAiRound: () -> Unit,
-    onStartDanceBreak: () -> Unit
+    onStartDanceBreak: () -> Unit,
+    onSendSecretToGuest: (Guest) -> Unit
 ) {
     val selectedCategory = state.selectedGameCategory
     val card = state.activeGameCard
+    var secretOverlayOpen by remember { mutableStateOf(false) }
+    var secretRevealed by remember { mutableStateOf(false) }
+
+    // Fullscreen "Secret Card" mode so one guest can peek without others seeing
+    if (secretOverlayOpen && card != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0E1318))
+                .clickable {
+                    if (!secretRevealed) {
+                        secretRevealed = true
+                    } else {
+                        secretRevealed = false
+                        secretOverlayOpen = false
+                    }
+                }
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                if (!secretRevealed) {
+                    Text("🙈 Секретная карточка", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        "Подойди к экрану (остальные отворачиваются!) и нажми в любое место, чтобы увидеть задание.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                } else {
+                    Text(
+                        "${card.category.emoji} ${card.category.titleRu}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(card.prompt, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Нажми ещё раз, чтобы спрятать карточку",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -126,6 +184,35 @@ fun GamesScreen(
                         ) {
                             Text("💡 Показать и озвучить ответ")
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            secretRevealed = false
+                            secretOverlayOpen = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("🙈 Секретная карточка на экране (для 1 гостя)")
+                    }
+
+                    val tgGuests = state.guests.filter { it.telegramChatId != null }
+                    if (tgGuests.isNotEmpty()) {
+                        Text("✈️ Отправить секретно в личку Telegram:", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            tgGuests.forEach { g ->
+                                AssistChip(
+                                    onClick = { onSendSecretToGuest(g) },
+                                    label = { Text("✈️ ${g.name}") }
+                                )
+                            }
+                        }
+                    }
+                    state.telegramStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

@@ -33,10 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.llm.ReasoningEffort
+import ru.tamada.app.telegram.TelegramDiscoveredChat
 import ru.tamada.app.ui.TamadaUiState
 import kotlin.math.roundToInt
 
@@ -44,6 +46,11 @@ import kotlin.math.roundToInt
 @Composable
 fun SetupScreen(
     state: TamadaUiState,
+    onUpdateEventTitle: (String) -> Unit,
+    onCreateNewEvent: () -> Unit,
+    onSelectEvent: (EventCard) -> Unit,
+    onExportEvent: () -> Unit,
+    onImportEventClick: () -> Unit,
     onSelectMode: (PartyMode) -> Unit,
     onChangeHours: (Int) -> Unit,
     onUpdateBottles: (String, Int) -> Unit,
@@ -61,6 +68,10 @@ fun SetupScreen(
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onRunBenchmark: () -> Unit,
+    onUpdateTelegramToken: (String) -> Unit,
+    onVerifyTelegramBot: () -> Unit,
+    onDiscoverTelegramGuests: () -> Unit,
+    onBindTelegramChat: (TelegramDiscoveredChat) -> Unit,
     onNextToGuests: () -> Unit
 ) {
     Column(
@@ -71,6 +82,46 @@ fun SetupScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("План праздника", style = MaterialTheme.typography.headlineMedium)
+
+        // Event Card Manager (auto-saved, switchable, export/import JSON)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("📁 Карточка мероприятия (авто-сохранение)", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = state.eventTitle,
+                    onValueChange = onUpdateEventTitle,
+                    label = { Text("Название мероприятия") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (state.savedEvents.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.savedEvents.forEach { ev ->
+                            FilterChip(
+                                selected = ev.id == state.activeEventId,
+                                onClick = { onSelectEvent(ev) },
+                                label = { Text("${ev.title} (${ev.guests.size})") }
+                            )
+                        }
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OutlinedButton(onClick = onCreateNewEvent) { Text("+ Новое") }
+                    OutlinedButton(onClick = onExportEvent) { Text("📤 Экспорт JSON") }
+                    OutlinedButton(onClick = onImportEventClick) { Text("📥 Импорт JSON") }
+                }
+                state.eventStatusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
 
         // IPC status card for Skaz + Raya
         Card(
@@ -290,6 +341,61 @@ fun SetupScreen(
         }
 
         Spacer(Modifier.height(4.dp))
+
+        // Telegram Bot card (personal secret cards & calling guests back to table)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "✈️ Telegram-бот вечера" + (state.telegramConfig.botUsername?.let { " ($it)" } ?: ""),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    "Позволяет слать гостям секретные задания в личку и звать пропавших к столу.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = state.telegramConfig.botToken,
+                    onValueChange = onUpdateTelegramToken,
+                    label = { Text("Токен бота от @BotFather") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onVerifyTelegramBot,
+                        enabled = !state.isBusyTelegram
+                    ) {
+                        Text("Проверить бота")
+                    }
+                    OutlinedButton(
+                        onClick = onDiscoverTelegramGuests,
+                        enabled = !state.isBusyTelegram
+                    ) {
+                        Text("🔍 Найти гостей (/start)")
+                    }
+                }
+                state.telegramStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (state.discoveredTelegramChats.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.discoveredTelegramChats.forEach { chat ->
+                            val prefix = if (chat.isGroup) "👥 " else "👤 "
+                            FilterChip(
+                                selected = false,
+                                onClick = { onBindTelegramChat(chat) },
+                                label = { Text("$prefix+ ${chat.displayName}") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Local Neural Network Benchmark card
         Card(

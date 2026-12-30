@@ -103,6 +103,8 @@ data class Guest(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val isChild: Boolean = false,
+    val isPresent: Boolean = true,
+    val drinksAlcohol: Boolean = true,
     val preferredDrink: String = "Вино",
     val temperament: GuestTemperament = GuestTemperament.BALANCED,
     val likesToasts: Boolean = true,
@@ -115,7 +117,17 @@ data class Guest(
     val faceCaptured: Boolean = false,
     val voiceSamplePath: String? = null,
     val facePhotoPath: String? = null,
+    val telegramChatId: String? = null,
     val lastSpokeAtMs: Long = System.currentTimeMillis()
+)
+
+data class EventCard(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "Новогодний вечер",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val plan: PartyPlan = PartyPlan(),
+    val guests: List<Guest> = emptyList()
 )
 
 data class TableObservation(

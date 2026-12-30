@@ -1,0 +1,262 @@
+package ru.tamada.app.storage
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import ru.tamada.app.domain.DrinkInventoryItem
+import ru.tamada.app.domain.EventCard
+import ru.tamada.app.domain.Guest
+import ru.tamada.app.domain.GuestMood
+import ru.tamada.app.domain.GuestTemperament
+import ru.tamada.app.domain.PacingMode
+import ru.tamada.app.domain.PartyAtmosphere
+import ru.tamada.app.domain.PartyMode
+import ru.tamada.app.domain.PartyOccasion
+import ru.tamada.app.domain.PartyPlan
+import ru.tamada.app.domain.ScenarioSettings
+import ru.tamada.app.domain.ToastFrequency
+import java.io.File
+import java.util.UUID
+
+/**
+ * Local JSON persistence for:
+ * 1) Event Cards (auto-saved under filesDir/events/<id>.json + JSON export/import)
+ * 2) Permanent Reusable Guest Directory (filesDir/guests_directory.json)
+ */
+class EventStorage(private val context: Context) {
+
+    private val prefs = context.getSharedPreferences("tamada_events_meta", Context.MODE_PRIVATE)
+    private val eventsDir = File(context.filesDir, "events").apply { mkdirs() }
+    private val guestDirFile = File(context.filesDir, "guests_directory.json")
+
+    fun getActiveEventId(): String? = prefs.getString("active_event_id", null)
+
+    fun setActiveEventId(id: String) {
+        prefs.edit().putString("active_event_id", id).apply()
+    }
+
+    fun saveEvent(event: EventCard) {
+        val updated = event.copy(updatedAtMs = System.currentTimeMillis())
+        val file = File(eventsDir, "${updated.id}.json")
+        runCatching {
+            file.writeText(eventToJson(updated).toString(2), Charsets.UTF_8)
+            setActiveEventId(updated.id)
+        }
+    }
+
+    fun loadAllEvents(): List<EventCard> {
+        val files = eventsDir.listFiles { f -> f.extension == "json" } ?: return emptyList()
+        return files.mapNotNull { f ->
+            runCatching { eventFromJson(JSONObject(f.readText(Charsets.UTF_8))) }.getOrNull()
+        }.sortedByDescending { it.updatedAtMs }
+    }
+
+    fun deleteEvent(eventId: String) {
+        File(eventsDir, "$eventId.json").delete()
+    }
+
+    fun exportEventToFile(event: EventCard): File {
+        val exportDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val safeName = event.title.replace(Regex("[^a-zA-Zа-яА-Я0-9_-]"), "_").take(32).ifBlank { "event" }
+        val file = File(exportDir, "tamada_${safeName}.json")
+        file.writeText(eventToJson(event).toString(2), Charsets.UTF_8)
+        return file
+    }
+
+    fun importEventFromJson(rawJson: String): Result<EventCard> = runCatching {
+        val parsed = eventFromJson(JSONObject(rawJson))
+        val imported = parsed.copy(
+            id = UUID.randomUUID().toString(),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        saveEvent(imported)
+        imported.guests.forEach { upsertGuestInDirectory(it) }
+        imported
+    }
+
+    // === Permanent Guest Directory ===
+
+    fun loadGuestDirectory(): List<Guest> {
+        if (!guestDirFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(guestDirFile.readText(Charsets.UTF_8))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    add(guestFromJson(arr.getJSONObject(i)))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsertGuestInDirectory(guest: Guest) {
+        val current = loadGuestDirectory().toMutableList()
+        val idx = current.indexOfFirst {
+            it.id == guest.id || it.name.equals(guest.name, ignoreCase = true)
+        }
+        val clean = guest.copy(isPresent = true, toastsCount = 0, mood = GuestMood.ACTIVE)
+        if (idx >= 0) {
+            current[idx] = clean
+        } else {
+            current.add(clean)
+        }
+        val arr = JSONArray()
+        current.forEach { arr.put(guestToJson(it)) }
+        runCatching { guestDirFile.writeText(arr.toString(2), Charsets.UTF_8) }
+    }
+
+    // === JSON Serialization ===
+
+    private fun eventToJson(e: EventCard): JSONObject = JSONObject().apply {
+        put("id", e.id)
+        put("title", e.title)
+        put("createdAtMs", e.createdAtMs)
+        put("updatedAtMs", e.updatedAtMs)
+        put("plan", planToJson(e.plan))
+        put("guests", JSONArray().apply { e.guests.forEach { put(guestToJson(it)) } })
+    }
+
+    private fun eventFromJson(obj: JSONObject): EventCard {
+        val guestsArr = obj.optJSONArray("guests") ?: JSONArray()
+        val guests = buildList {
+            for (i in 0 until guestsArr.length()) {
+                add(guestFromJson(guestsArr.getJSONObject(i)))
+            }
+        }
+        return EventCard(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            title = obj.optString("title", "Мероприятие"),
+            createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
+            updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+            plan = obj.optJSONObject("plan")?.let { planFromJson(it) } ?: PartyPlan(),
+            guests = guests
+        )
+    }
+
+    private fun planToJson(p: PartyPlan): JSONObject = JSONObject().apply {
+        put("title", p.title)
+        put("mode", p.mode.name)
+        put("durationMinutes", p.durationMinutes)
+        put("tableMenuText", p.tableMenuText)
+        put("pacingMode", p.pacingMode.name)
+        put("drinks", JSONArray().apply {
+            p.drinks.forEach { d ->
+                put(JSONObject().apply {
+                    put("id", d.id)
+                    put("name", d.name)
+                    put("totalBottles", d.totalBottles)
+                    put("servingsPerBottle", d.servingsPerBottle)
+                    put("consumedServings", d.consumedServings)
+                })
+            }
+        })
+        put("scenario", JSONObject().apply {
+            val s = p.scenario
+            put("occasion", s.occasion.name)
+            put("atmosphere", s.atmosphere.name)
+            put("toastFrequency", s.toastFrequency.name)
+            put("isAdult18Plus", s.isAdult18Plus)
+            put("allowSpicyJokes", s.allowSpicyJokes)
+            put("allowProfanity", s.allowProfanity)
+            put("allowMusicAndDance", s.allowMusicAndDance)
+            put("hasGifts", s.hasGifts)
+            put("customDescription", s.customDescription)
+            put("scenarioScript", s.scenarioScript)
+        })
+    }
+
+    private fun planFromJson(obj: JSONObject): PartyPlan {
+        val drinksArr = obj.optJSONArray("drinks")
+        val drinks = if (drinksArr != null) {
+            buildList {
+                for (i in 0 until drinksArr.length()) {
+                    val d = drinksArr.getJSONObject(i)
+                    add(
+                        DrinkInventoryItem(
+                            id = d.optString("id", UUID.randomUUID().toString()),
+                            name = d.optString("name", "Напиток"),
+                            totalBottles = d.optInt("totalBottles", 1),
+                            servingsPerBottle = d.optInt("servingsPerBottle", 5),
+                            consumedServings = d.optInt("consumedServings", 0)
+                        )
+                    )
+                }
+            }
+        } else {
+            PartyPlan().drinks
+        }
+
+        val sObj = obj.optJSONObject("scenario")
+        val scenario = if (sObj != null) {
+            ScenarioSettings(
+                occasion = enumOrDefault(sObj.optString("occasion"), PartyOccasion.OLD_FRIENDS),
+                atmosphere = enumOrDefault(sObj.optString("atmosphere"), PartyAtmosphere.JOYFUL),
+                toastFrequency = enumOrDefault(sObj.optString("toastFrequency"), ToastFrequency.MODERATE),
+                isAdult18Plus = sObj.optBoolean("isAdult18Plus", false),
+                allowSpicyJokes = sObj.optBoolean("allowSpicyJokes", false),
+                allowProfanity = sObj.optBoolean("allowProfanity", false),
+                allowMusicAndDance = sObj.optBoolean("allowMusicAndDance", true),
+                hasGifts = sObj.optBoolean("hasGifts", true),
+                customDescription = sObj.optString("customDescription", ""),
+                scenarioScript = sObj.optString("scenarioScript", "")
+            )
+        } else {
+            ScenarioSettings()
+        }
+
+        return PartyPlan(
+            title = obj.optString("title", "Новогодний вечер"),
+            mode = enumOrDefault(obj.optString("mode"), PartyMode.FAMILY),
+            durationMinutes = obj.optInt("durationMinutes", 180),
+            drinks = drinks,
+            tableMenuText = obj.optString("tableMenuText", ""),
+            pacingMode = enumOrDefault(obj.optString("pacingMode"), PacingMode.NORMAL),
+            scenario = scenario
+        )
+    }
+
+    private fun guestToJson(g: Guest): JSONObject = JSONObject().apply {
+        put("id", g.id)
+        put("name", g.name)
+        put("isChild", g.isChild)
+        put("isPresent", g.isPresent)
+        put("drinksAlcohol", g.drinksAlcohol)
+        put("preferredDrink", g.preferredDrink)
+        put("temperament", g.temperament.name)
+        put("likesToasts", g.likesToasts)
+        put("likesDancing", g.likesDancing)
+        put("likesSpotlight", g.likesSpotlight)
+        put("characterNote", g.characterNote)
+        put("toastsCount", g.toastsCount)
+        put("mood", g.mood.name)
+        put("voiceEnrolled", g.voiceEnrolled)
+        put("faceCaptured", g.faceCaptured)
+        if (g.voiceSamplePath != null) put("voiceSamplePath", g.voiceSamplePath)
+        if (g.facePhotoPath != null) put("facePhotoPath", g.facePhotoPath)
+        if (g.telegramChatId != null) put("telegramChatId", g.telegramChatId)
+    }
+
+    private fun guestFromJson(obj: JSONObject): Guest = Guest(
+        id = obj.optString("id", UUID.randomUUID().toString()),
+        name = obj.optString("name", "Гость"),
+        isChild = obj.optBoolean("isChild", false),
+        isPresent = obj.optBoolean("isPresent", true),
+        drinksAlcohol = obj.optBoolean("drinksAlcohol", true),
+        preferredDrink = obj.optString("preferredDrink", "Вино"),
+        temperament = enumOrDefault(obj.optString("temperament"), GuestTemperament.BALANCED),
+        likesToasts = obj.optBoolean("likesToasts", true),
+        likesDancing = obj.optBoolean("likesDancing", true),
+        likesSpotlight = obj.optBoolean("likesSpotlight", true),
+        characterNote = obj.optString("characterNote", ""),
+        toastsCount = obj.optInt("toastsCount", 0),
+        mood = enumOrDefault(obj.optString("mood"), GuestMood.ACTIVE),
+        voiceEnrolled = obj.optBoolean("voiceEnrolled", false),
+        faceCaptured = obj.optBoolean("faceCaptured", false),
+        voiceSamplePath = obj.optString("voiceSamplePath", "").ifBlank { null },
+        facePhotoPath = obj.optString("facePhotoPath", "").ifBlank { null },
+        telegramChatId = obj.optString("telegramChatId", "").ifBlank { null }
+    )
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T): T {
+        return runCatching { enumValueOf<T>(name) }.getOrDefault(default)
+    }
+}

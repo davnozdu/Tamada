@@ -80,6 +80,12 @@ class MainActivity : ComponentActivity() {
                     hasCameraPermission = grants[Manifest.permission.CAMERA] == true
                 }
 
+                val importEventLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) vm.importEventFromUri(uri)
+                }
+
                 LaunchedEffect(Unit) {
                     permissionLauncher.launch(
                         arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -127,6 +133,13 @@ class MainActivity : ComponentActivity() {
                         composable(TamadaTab.PLAN.route) {
                             SetupScreen(
                                 state = state,
+                                onUpdateEventTitle = vm::updateEventTitle,
+                                onCreateNewEvent = vm::createNewEvent,
+                                onSelectEvent = vm::selectEvent,
+                                onExportEvent = vm::exportActiveEventJson,
+                                onImportEventClick = {
+                                    importEventLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
                                 onSelectMode = vm::updatePartyMode,
                                 onChangeHours = vm::updateDurationHours,
                                 onUpdateBottles = vm::updateDrinkBottles,
@@ -144,6 +157,10 @@ class MainActivity : ComponentActivity() {
                                 onCheckUpdate = vm::checkForAppUpdate,
                                 onInstallUpdate = vm::downloadAndInstallUpdate,
                                 onRunBenchmark = vm::runNeuralBenchmark,
+                                onUpdateTelegramToken = vm::updateTelegramBotToken,
+                                onVerifyTelegramBot = vm::verifyTelegramBot,
+                                onDiscoverTelegramGuests = vm::discoverTelegramGuests,
+                                onBindTelegramChat = vm::bindTelegramChatToGuest,
                                 onNextToGuests = { navigateToTab(TamadaTab.GUESTS.route) }
                             )
                         }
@@ -153,6 +170,11 @@ class MainActivity : ComponentActivity() {
                                 onRecordAndAddGuest = vm::recordAndAddGuest,
                                 onQuickAddGuest = vm::addGuestQuick,
                                 onRemoveGuest = vm::removeGuest,
+                                onCallGuestViaTelegram = vm::callGuestToTableViaTelegram,
+                                onToggleTelegramOnboarding = vm::toggleTelegramOnboarding,
+                                onAddGuestFromDirectory = vm::addGuestFromDirectory,
+                                onToggleGuestPresence = vm::toggleGuestPresence,
+                                onToggleGuestAlcohol = vm::toggleGuestDrinksAlcohol,
                                 onStartLive = {
                                     vm.startParty()
                                     navigateToTab(TamadaTab.LIVE.route)
@@ -167,7 +189,8 @@ class MainActivity : ComponentActivity() {
                                 onSpeakCurrentCard = vm::speakActiveGameCard,
                                 onRevealAndSpeakAnswer = vm::revealAndSpeakGameAnswer,
                                 onGenerateAiRound = vm::generateAiGameRound,
-                                onStartDanceBreak = vm::startDanceBreak
+                                onStartDanceBreak = vm::startDanceBreak,
+                                onSendSecretToGuest = vm::sendSecretGameCardToGuest
                             )
                         }
                         composable(TamadaTab.LIVE.route) {

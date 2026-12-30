@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.ui.TamadaUiState
 
@@ -64,6 +65,11 @@ fun GuestCheckInScreen(
         characterNote: String
     ) -> Unit,
     onRemoveGuest: (String) -> Unit,
+    onCallGuestViaTelegram: (Guest) -> Unit,
+    onToggleTelegramOnboarding: () -> Unit,
+    onAddGuestFromDirectory: (Guest) -> Unit,
+    onToggleGuestPresence: (String) -> Unit,
+    onToggleGuestAlcohol: (String) -> Unit,
     onStartLive: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
@@ -97,6 +103,57 @@ fun GuestCheckInScreen(
             "Укажите темперамент и личные границы гостя — Тамада будет доброжелательным и не станет дёргать тех, кто хочет спокойно посидеть.",
             style = MaterialTheme.typography.bodySmall
         )
+
+        // Reusable Permanent Guest Directory (1-tap add returning friends!)
+        val availableFromDir = state.guestDirectory.filter { saved ->
+            state.guests.none { it.name.equals(saved.name, ignoreCase = true) }
+        }
+        if (availableFromDir.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("📚 База постоянных гостей (добавить в 1 клик)", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        availableFromDir.forEach { saved ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onAddGuestFromDirectory(saved) },
+                                label = { Text("+ ${saved.name}") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Automatic Telegram onboarding (Selfie + 10s voice message from each guest's own phone!)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("🤖 Авто-сбор гостей через Telegram", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Гости нажимают /start боту на своих телефонах -> бот просит селфи и 10-сек голосовое с фразой -> карточки создаются сами!",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = onToggleTelegramOnboarding,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (state.isTelegramOnboardingActive) "⏹ Остановить приём в Telegram"
+                        else "▶ Запустить приём гостей в Telegram"
+                    )
+                }
+                state.telegramStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
 
         OutlinedTextField(
             value = name,
@@ -206,41 +263,81 @@ fun GuestCheckInScreen(
             }
         }
 
-        Text("Список гостей (${state.guests.size})", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Список гостей (${state.guests.count { it.isPresent }} из ${state.guests.size} присутствуют)",
+            style = MaterialTheme.typography.titleMedium
+        )
 
         state.guests.forEach { guest ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(
+                    containerColor = if (guest.isPresent) {
+                        MaterialTheme.colorScheme.surface
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
+                    }
+                )
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val badge = if (guest.isChild) "🧒 Ребёнок" else "🥂 ${guest.preferredDrink}"
-                        Text("${guest.name} • $badge", style = MaterialTheme.typography.titleSmall)
-                        val traits = buildList {
-                            add(guest.temperament.titleRu)
-                            if (guest.likesToasts) add("тосты ✓") else if (!guest.isChild) add("без тостов")
-                            if (guest.likesDancing) add("танцы ✓")
-                            if (!guest.likesSpotlight) add("не дёргать")
-                            if (guest.voiceEnrolled) add("голос ✓")
-                        }.joinToString(" • ")
-                        Text(traits, style = MaterialTheme.typography.bodySmall)
-                        if (guest.characterNote.isNotBlank()) {
-                            Text(
-                                "«${guest.characterNote}»",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val badge = when {
+                                guest.isChild -> "🧒 Ребёнок"
+                                !guest.drinksAlcohol -> "🧃 Без алкоголя"
+                                else -> "🥂 ${guest.preferredDrink}"
+                            }
+                            val statusPrefix = if (guest.isPresent) "" else "[Нет сегодня] "
+                            Text("$statusPrefix${guest.name} • $badge", style = MaterialTheme.typography.titleSmall)
+                            val traits = buildList {
+                                add(guest.temperament.titleRu)
+                                if (guest.likesToasts) add("тосты ✓") else if (!guest.isChild) add("без тостов")
+                                if (guest.likesDancing) add("танцы ✓")
+                                if (!guest.likesSpotlight) add("не дёргать")
+                                if (guest.faceCaptured) add("📸 фото ✓")
+                                if (guest.voiceEnrolled) add("🎤 голос ✓")
+                                if (guest.telegramChatId != null) add("✈️ TG ✓")
+                            }.joinToString(" • ")
+                            Text(traits, style = MaterialTheme.typography.bodySmall)
+                            if (guest.characterNote.isNotBlank()) {
+                                Text(
+                                    "«${guest.characterNote}»",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { onRemoveGuest(guest.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Удалить гостя")
                         }
                     }
-                    IconButton(onClick = { onRemoveGuest(guest.id) }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Удалить гостя")
+
+                    // Quick inline controls: Presence toggle + Alcohol toggle + Telegram ping
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = guest.isPresent,
+                            onClick = { onToggleGuestPresence(guest.id) },
+                            label = { Text(if (guest.isPresent) "✅ Пришёл" else "⏸ Не пришёл") }
+                        )
+                        if (!guest.isChild) {
+                            FilterChip(
+                                selected = guest.drinksAlcohol,
+                                onClick = { onToggleGuestAlcohol(guest.id) },
+                                label = { Text(if (guest.drinksAlcohol) "🍷 Пьёт алко" else "🧃 Без алко") }
+                            )
+                        }
+                        if (guest.telegramChatId != null && guest.isPresent) {
+                            OutlinedButton(onClick = { onCallGuestViaTelegram(guest) }) {
+                                Text("📣 Позвать")
+                            }
+                        }
                     }
                 }
             }

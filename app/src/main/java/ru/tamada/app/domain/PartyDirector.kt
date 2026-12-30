@@ -54,10 +54,11 @@ class PartyDirector {
         // Stay unobtrusive: never interrupt too frequently
         if (secondsSinceLastHostSpeech < 50) return null
 
+        val activeGuests = guests.filter { it.isPresent }
         val phase = computePhase(elapsedMinutes, plan.durationMinutes)
-        val tiredGuest = guests.firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
-        // Only check in on quiet guests who actually welcome attention
-        val quietGuest = guests.firstOrNull { it.mood == GuestMood.QUIET && it.likesSpotlight }
+        val tiredGuest = activeGuests.firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
+        // Only check in on quiet guests who are present and welcome attention
+        val quietGuest = activeGuests.firstOrNull { it.mood == GuestMood.QUIET && it.likesSpotlight }
 
         // 1. Safety / pacing check
         if (tiredGuest != null && plan.pacingMode != PacingMode.PAUSED) {
@@ -89,11 +90,11 @@ class PartyDirector {
                 baseIntervalSec
             }
             if (secondsSinceLastToast >= effectiveInterval) {
-                // Respect guest boundaries: only pick adults who welcome toasts
-                val target = guests
+                // Respect guest boundaries & presence: only pick present adults who welcome toasts
+                val target = activeGuests
                     .filter { !it.isChild && it.likesToasts && it.mood != GuestMood.AWAY }
                     .minByOrNull { it.toastsCount }
-                return buildDecision(ActionType.TOAST, plan, guests, phase, target, observation)
+                return buildDecision(ActionType.TOAST, plan, activeGuests, phase, target, observation)
             }
         }
 
@@ -178,13 +179,15 @@ class PartyDirector {
         observation: TableObservation = TableObservation()
     ): DirectorDecision {
         val sc = plan.scenario
-        val guestListText = if (guests.isEmpty()) {
+        val presentGuests = guests.filter { it.isPresent }
+        val guestListText = if (presentGuests.isEmpty()) {
             "Гости ещё не зарегистрированы"
         } else {
-            guests.joinToString("; ") { g ->
+            presentGuests.joinToString("; ") { g ->
                 val role = if (g.isChild) "ребёнок" else "взрослый (${g.toastsCount} тостов)"
                 val prefs = buildList {
                     add(g.temperament.titleRu)
+                    if (!g.drinksAlcohol && !g.isChild) add("НЕ пьёт алкоголь")
                     if (!g.likesToasts && !g.isChild) add("НЕ предлагать тосты")
                     if (!g.likesSpotlight) add("НЕ дёргать в центр внимания")
                     if (g.likesDancing) add("любит танцевать")

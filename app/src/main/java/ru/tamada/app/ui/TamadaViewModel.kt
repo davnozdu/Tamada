@@ -1,7 +1,9 @@
 package ru.tamada.app.ui
 
 import android.app.Application
+import android.content.Intent
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.DrinkInventoryItem
+import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.GameCard
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.Guest
@@ -40,6 +43,11 @@ import ru.tamada.app.llm.LlmResult
 import ru.tamada.app.llm.ModelsFetchResult
 import ru.tamada.app.llm.OpenAiCompatibleClient
 import ru.tamada.app.llm.ReasoningEffort
+import ru.tamada.app.telegram.TelegramBotClient
+import ru.tamada.app.telegram.TelegramConfig
+import ru.tamada.app.telegram.TelegramConfigStore
+import ru.tamada.app.telegram.TelegramDiscoveredChat
+import ru.tamada.app.storage.EventStorage
 import ru.tamada.app.update.AppUpdater
 import ru.tamada.app.update.ReleaseInfo
 import ru.tamada.app.update.UpdateCheckResult
@@ -55,6 +63,11 @@ sealed interface FloorState {
 }
 
 data class TamadaUiState(
+    val activeEventId: String = "",
+    val eventTitle: String = "Новогодний вечер",
+    val savedEvents: List<EventCard> = emptyList(),
+    val guestDirectory: List<Guest> = emptyList(),
+    val eventStatusMessage: String? = null,
     val plan: PartyPlan = PartyPlan(),
     val guests: List<Guest> = emptyList(),
     val isLive: Boolean = false,
@@ -89,7 +102,12 @@ data class TamadaUiState(
     val selectedGameCategory: GameCategory? = null,
     val activeGameCard: GameCard? = PartyGamesCatalog.allCards.firstOrNull(),
     val showGameAnswer: Boolean = false,
-    val isGeneratingGameRound: Boolean = false
+    val isGeneratingGameRound: Boolean = false,
+    val telegramConfig: TelegramConfig = TelegramConfig(),
+    val telegramStatus: String? = null,
+    val discoveredTelegramChats: List<TelegramDiscoveredChat> = emptyList(),
+    val isBusyTelegram: Boolean = false,
+    val isTelegramOnboardingActive: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,14 +117,56 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val rayaClient = RayaIpcClient(appContext)
     private val llmConfigStore = LlmConfigStore(appContext)
     private val openAiClient = OpenAiCompatibleClient()
+    private val telegramConfigStore = TelegramConfigStore(appContext)
+    private val telegramClient = TelegramBotClient()
+    private val eventStorage = EventStorage(appContext)
     private val appUpdater = AppUpdater(appContext)
     private val localAudioAnalyzer = LocalAudioAnalyzer()
     private val director = PartyDirector()
 
-    private val _uiState = MutableStateFlow(TamadaUiState(llmConfig = llmConfigStore.load()))
+    private val _uiState = MutableStateFlow(loadInitialUiState())
+
+    private fun loadInitialUiState(): TamadaUiState {
+        val events = eventStorage.loadAllEvents()
+        val activeId = eventStorage.getActiveEventId()
+        val activeEvent = events.firstOrNull { it.id == activeId }
+            ?: events.firstOrNull()
+            ?: EventCard().also { eventStorage.saveEvent(it) }
+        val updatedEvents = eventStorage.loadAllEvents()
+        return TamadaUiState(
+            activeEventId = activeEvent.id,
+            eventTitle = activeEvent.title,
+            savedEvents = updatedEvents,
+            guestDirectory = eventStorage.loadGuestDirectory(),
+            plan = activeEvent.plan,
+            guests = activeEvent.guests,
+            llmConfig = llmConfigStore.load(),
+            telegramConfig = telegramConfigStore.load()
+        )
+    }
+
+    private fun persistActiveEvent() {
+        val st = _uiState.value
+        val card = EventCard(
+            id = st.activeEventId.ifBlank { java.util.UUID.randomUUID().toString() },
+            title = st.eventTitle.ifBlank { "Мероприятие" },
+            plan = st.plan,
+            guests = st.guests
+        )
+        eventStorage.saveEvent(card)
+        _uiState.update {
+            it.copy(
+                activeEventId = card.id,
+                savedEvents = eventStorage.loadAllEvents(),
+                guestDirectory = eventStorage.loadGuestDirectory()
+            )
+        }
+    }
     val uiState: StateFlow<TamadaUiState> = _uiState.asStateFlow()
 
     private var partyTickerJob: Job? = null
+    private var telegramOnboardingJob: Job? = null
+    private var lastTelegramUpdateId: Long = 0L
     private var lastHostSpeechAtMs: Long = 0L
     private var lastToastAtMs: Long = 0L
     private var mediaRecorder: MediaRecorder? = null
@@ -428,8 +488,390 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    // === Telegram Bot integration ===
+
+    fun updateTelegramBotToken(token: String) {
+        val updated = _uiState.value.telegramConfig.copy(botToken = token)
+        telegramConfigStore.save(updated)
+        _uiState.update { it.copy(telegramConfig = updated) }
+    }
+
+    fun verifyTelegramBot() {
+        if (_uiState.value.isBusyTelegram) return
+        val token = _uiState.value.telegramConfig.botToken
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTelegram = true, telegramStatus = "Проверяем бота...") }
+            val res = telegramClient.getMe(token)
+            res.onSuccess { username ->
+                val updated = _uiState.value.telegramConfig.copy(botUsername = username)
+                telegramConfigStore.save(updated)
+                _uiState.update {
+                    it.copy(
+                        isBusyTelegram = false,
+                        telegramConfig = updated,
+                        telegramStatus = "✅ Бот $username готов! Попросите гостей нажать /start"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isBusyTelegram = false, telegramStatus = "❌ ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun discoverTelegramGuests() {
+        if (_uiState.value.isBusyTelegram) return
+        val token = _uiState.value.telegramConfig.botToken
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyTelegram = true, telegramStatus = "Ищем гостей, нажавших /start...") }
+            val res = telegramClient.discoverChats(token)
+            res.onSuccess { chats ->
+                val group = chats.firstOrNull { it.isGroup }
+                if (group != null) {
+                    val updated = _uiState.value.telegramConfig.copy(groupChatId = group.chatId)
+                    telegramConfigStore.save(updated)
+                    _uiState.update { it.copy(telegramConfig = updated) }
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusyTelegram = false,
+                        discoveredTelegramChats = chats,
+                        telegramStatus = if (chats.isEmpty()) {
+                            "Пока никого не найдено — пусть гости отправят /start боту"
+                        } else {
+                            "✅ Найдено чатов: ${chats.size}"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isBusyTelegram = false, telegramStatus = "❌ ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun bindTelegramChatToGuest(chat: TelegramDiscoveredChat) {
+        if (chat.isGroup) {
+            val updated = _uiState.value.telegramConfig.copy(groupChatId = chat.chatId)
+            telegramConfigStore.save(updated)
+            _uiState.update {
+                it.copy(telegramConfig = updated, telegramStatus = "✅ Группа «${chat.displayName}» привязана")
+            }
+            return
+        }
+        val existing = _uiState.value.guests.firstOrNull {
+            it.name.equals(chat.displayName.substringBefore(" "), ignoreCase = true) ||
+                it.telegramChatId == chat.chatId
+        }
+        if (existing != null) {
+            _uiState.update { st ->
+                st.copy(
+                    guests = st.guests.map { g ->
+                        if (g.id == existing.id) g.copy(telegramChatId = chat.chatId) else g
+                    },
+                    telegramStatus = "✅ Telegram привязан к гостю ${existing.name}"
+                )
+            }
+        } else {
+            val newGuest = Guest(
+                name = chat.displayName.substringBefore(" ").ifBlank { chat.displayName },
+                telegramChatId = chat.chatId
+            )
+            _uiState.update { st ->
+                st.copy(
+                    guests = st.guests + newGuest,
+                    telegramStatus = "✅ Гость ${newGuest.name} добавлен с Telegram"
+                )
+            }
+        }
+    }
+
+    fun callGuestToTableViaTelegram(guest: Guest) {
+        val chatId = guest.telegramChatId ?: return
+        val token = _uiState.value.telegramConfig.botToken
+        viewModelScope.launch {
+            val msg = "👋 ${guest.name}, Тамада на связи! Возвращайся к столу — мы тебя ждём, сейчас будет весело!"
+            val res = telegramClient.sendMessage(token, chatId, msg)
+            val status = if (res.isSuccess) "✈️ Позвали ${guest.name} в Telegram!" else "❌ ${res.exceptionOrNull()?.message}"
+            _uiState.update { it.copy(telegramStatus = status) }
+            val feedItem = HostFeedItem(
+                voiceId = "telegram",
+                preSfxId = null,
+                text = "✈️ Отправлено в Telegram (${guest.name}): «Возвращайся к столу!»",
+                source = "Telegram Bot"
+            )
+            _uiState.update { it.copy(feed = listOf(feedItem) + it.feed.take(29)) }
+        }
+    }
+
+    fun sendSecretGameCardToGuest(guest: Guest) {
+        val chatId = guest.telegramChatId ?: return
+        val card = _uiState.value.activeGameCard ?: return
+        val token = _uiState.value.telegramConfig.botToken
+        viewModelScope.launch {
+            val msg = "🤫 Секретное задание от Тамады (${card.category.titleRu}):\n\n${card.prompt}\n\nНикому не показывай экран!"
+            val res = telegramClient.sendMessage(token, chatId, msg)
+            val status = if (res.isSuccess) {
+                "🤫 Секретная карточка отправлена в личку ${guest.name}!"
+            } else {
+                "❌ ${res.exceptionOrNull()?.message}"
+            }
+            _uiState.update { it.copy(telegramStatus = status) }
+            if (res.isSuccess) {
+                speakAndLog(
+                    text = "${guest.name}, я отправил твоё секретное задание тебе в Telegram! Загляни в телефон — остальные не подглядывают!",
+                    voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                    preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+                    postSfxId = null,
+                    source = "Секрет -> Telegram"
+                )
+            }
+        }
+    }
+
+    /**
+     * Toggles live Telegram guest onboarding:
+     * Guests tap /start -> bot asks for a selfie + 10s voice reading a calibration phrase ->
+     * Tamada automatically downloads both, creates the Guest card, and enrolls voice in Raya!
+     */
+    fun toggleTelegramOnboarding() {
+        if (_uiState.value.isTelegramOnboardingActive) {
+            telegramOnboardingJob?.cancel()
+            telegramOnboardingJob = null
+            _uiState.update {
+                it.copy(
+                    isTelegramOnboardingActive = false,
+                    telegramStatus = "Приём гостей в Telegram остановлен"
+                )
+            }
+            return
+        }
+
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isEmpty()) {
+            _uiState.update { it.copy(telegramStatus = "❌ Сначала введите токен бота на вкладке «План»") }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isTelegramOnboardingActive = true,
+                telegramStatus = "🤖 Ждём /start, селфи и 10-сек голосовые от гостей в Telegram..."
+            )
+        }
+
+        telegramOnboardingJob?.cancel()
+        telegramOnboardingJob = viewModelScope.launch {
+            while (_uiState.value.isTelegramOnboardingActive) {
+                val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
+                res.onSuccess { updates ->
+                    for (upd in updates) {
+                        if (upd.updateId > lastTelegramUpdateId) {
+                            lastTelegramUpdateId = upd.updateId
+                        }
+                        if (upd.isGroup) continue
+                        handleTelegramOnboardingUpdate(token, upd)
+                    }
+                }
+                delay(3500L)
+            }
+        }
+    }
+
+    private suspend fun handleTelegramOnboardingUpdate(
+        token: String,
+        upd: ru.tamada.app.telegram.TelegramIncomingUpdate
+    ) {
+        val firstName = upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
+        var guest = _uiState.value.guests.firstOrNull { it.telegramChatId == upd.chatId }
+        if (guest == null) {
+            guest = Guest(
+                name = firstName,
+                telegramChatId = upd.chatId
+            )
+            _uiState.update { it.copy(guests = it.guests + guest) }
+        }
+
+        val samplesDir = File(appContext.filesDir, "guest_samples").apply { mkdirs() }
+
+        when {
+            upd.text?.startsWith("/start") == true -> {
+                val welcome = "Привет, $firstName! Я Тамада сегодняшнего вечера 🎉\n\n" +
+                    "Чтобы я узнавал тебя за столом по лицу и голосу:\n" +
+                    "1️⃣ Пришли сюда своё селфи 📸\n" +
+                    "2️⃣ Запиши голосовое на ~10 секунд, прочитав вслух эту фразу:\n\n" +
+                    "«Привет, Тамада! Меня зовут $firstName, сегодня отличный праздничный вечер, я рад видеть всех друзей за этим столом и готов отлично провести время!» 🎤"
+                telegramClient.sendMessage(token, upd.chatId, welcome)
+                _uiState.update { it.copy(telegramStatus = "👋 $firstName подключился — отправили инструкцию") }
+            }
+
+            upd.photoFileId != null -> {
+                val faceFile = File(samplesDir, "${guest.id}_face.jpg")
+                val dl = telegramClient.downloadFile(token, upd.photoFileId, faceFile)
+                if (dl.isSuccess) {
+                    _uiState.update { st ->
+                        st.copy(
+                            guests = st.guests.map { g ->
+                                if (g.id == guest.id) g.copy(faceCaptured = true, facePhotoPath = faceFile.absolutePath) else g
+                            },
+                            telegramStatus = "📸 Получено селфи от $firstName!"
+                        )
+                    }
+                    val updatedGuest = _uiState.value.guests.firstOrNull { it.id == guest.id }
+                    val reply = if (updatedGuest?.voiceEnrolled == true) {
+                        "🎉 Отлично, $firstName! И селфи, и голос готовы — я тебя запомнил. Увидимся за столом!"
+                    } else {
+                        "📸 Селфи получено, супер! Осталось записать голосовое на ~10 секунд с фразой выше 🎤"
+                    }
+                    telegramClient.sendMessage(token, upd.chatId, reply)
+                }
+            }
+
+            upd.voiceFileId != null -> {
+                val voiceFile = File(samplesDir, "${guest.id}_voice.ogg")
+                val dl = telegramClient.downloadFile(token, upd.voiceFileId, voiceFile)
+                if (dl.isSuccess) {
+                    val uri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        voiceFile
+                    )
+                    rayaClient.enrollSpeaker(guest.id, guest.name, uri.toString())
+                    _uiState.update { st ->
+                        st.copy(
+                            guests = st.guests.map { g ->
+                                if (g.id == guest.id) g.copy(voiceEnrolled = true, voiceSamplePath = voiceFile.absolutePath) else g
+                            },
+                            telegramStatus = "🎤 Получен образец голоса от $firstName!"
+                        )
+                    }
+                    val updatedGuest = _uiState.value.guests.firstOrNull { it.id == guest.id }
+                    val reply = if (updatedGuest?.faceCaptured == true) {
+                        "🎉 Отлично, $firstName! И голос, и селфи готовы — я тебя запомнил. Отличного вечера!"
+                    } else {
+                        "🎤 Голос записан, спасибо! Осталось прислать селфи 📸"
+                    }
+                    telegramClient.sendMessage(token, upd.chatId, reply)
+                }
+            }
+        }
+    }
+
+    fun updateEventTitle(title: String) {
+        _uiState.update { it.copy(eventTitle = title, plan = it.plan.copy(title = title)) }
+        persistActiveEvent()
+    }
+
+    fun createNewEvent() {
+        val newCard = EventCard(title = "Новое мероприятие ${(_uiState.value.savedEvents.size + 1)}")
+        eventStorage.saveEvent(newCard)
+        _uiState.update {
+            it.copy(
+                activeEventId = newCard.id,
+                eventTitle = newCard.title,
+                plan = newCard.plan,
+                guests = emptyList(),
+                savedEvents = eventStorage.loadAllEvents(),
+                eventStatusMessage = "✅ Создана новая карточка «${newCard.title}»"
+            )
+        }
+    }
+
+    fun selectEvent(event: EventCard) {
+        eventStorage.setActiveEventId(event.id)
+        _uiState.update {
+            it.copy(
+                activeEventId = event.id,
+                eventTitle = event.title,
+                plan = event.plan,
+                guests = event.guests,
+                eventStatusMessage = "📂 Открыта карточка «${event.title}»"
+            )
+        }
+    }
+
+    fun exportActiveEventJson() {
+        persistActiveEvent()
+        val st = _uiState.value
+        val card = EventCard(id = st.activeEventId, title = st.eventTitle, plan = st.plan, guests = st.guests)
+        runCatching {
+            val file = eventStorage.exportEventToFile(card)
+            val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Карточка мероприятия: ${card.title}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(
+                Intent.createChooser(shareIntent, "Экспорт карточки мероприятия").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            _uiState.update { it.copy(eventStatusMessage = "📤 Карточка экспортирована: ${file.name}") }
+        }.onFailure { err ->
+            _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка экспорта: ${err.message}") }
+        }
+    }
+
+    fun importEventFromUri(uri: Uri) {
+        runCatching {
+            val raw = appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("Не удалось прочитать файл")
+            val imported = eventStorage.importEventFromJson(raw).getOrThrow()
+            _uiState.update {
+                it.copy(
+                    activeEventId = imported.id,
+                    eventTitle = imported.title,
+                    plan = imported.plan,
+                    guests = imported.guests,
+                    savedEvents = eventStorage.loadAllEvents(),
+                    guestDirectory = eventStorage.loadGuestDirectory(),
+                    eventStatusMessage = "📥 Импортировано мероприятие «${imported.title}» (${imported.guests.size} гостей)"
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка импорта: ${err.message}") }
+        }
+    }
+
+    fun addGuestFromDirectory(savedGuest: Guest) {
+        if (_uiState.value.guests.any { it.name.equals(savedGuest.name, ignoreCase = true) }) return
+        val copyForEvent = savedGuest.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            isPresent = true,
+            toastsCount = 0,
+            mood = GuestMood.ACTIVE
+        )
+        _uiState.update { it.copy(guests = it.guests + copyForEvent) }
+        persistActiveEvent()
+    }
+
+    fun toggleGuestPresence(guestId: String) {
+        _uiState.update { st ->
+            st.copy(guests = st.guests.map { g -> if (g.id == guestId) g.copy(isPresent = !g.isPresent) else g })
+        }
+        persistActiveEvent()
+    }
+
+    fun toggleGuestDrinksAlcohol(guestId: String) {
+        _uiState.update { st ->
+            st.copy(
+                guests = st.guests.map { g ->
+                    if (g.id == guestId) {
+                        val next = !g.drinksAlcohol
+                        g.copy(drinksAlcohol = next, preferredDrink = if (next) g.preferredDrink else "Без алкоголя")
+                    } else g
+                }
+            )
+        }
+        persistActiveEvent()
+    }
+
     fun updateTableMenuText(text: String) {
         _uiState.update { it.copy(plan = it.plan.copy(tableMenuText = text)) }
+        persistActiveEvent()
     }
 
     fun reconnectIpc() {
@@ -595,10 +1037,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updatePartyMode(mode: PartyMode) {
         _uiState.update { it.copy(plan = it.plan.copy(mode = mode)) }
+        persistActiveEvent()
     }
 
     fun updateScenario(scenario: ScenarioSettings) {
         _uiState.update { it.copy(plan = it.plan.copy(scenario = scenario)) }
+        persistActiveEvent()
     }
 
     fun generateScenarioScript() {
@@ -748,7 +1192,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 faceCaptured = true,
                 voiceSamplePath = if (recorded) audioFile.absolutePath else null
             )
+            eventStorage.upsertGuestInDirectory(finalGuest)
             _uiState.update { it.copy(guests = it.guests + finalGuest) }
+            persistActiveEvent()
         }
     }
 
@@ -767,6 +1213,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val guest = Guest(
             name = trimmed,
             isChild = isChild,
+            drinksAlcohol = !isChild && !preferredDrink.contains("б/а", ignoreCase = true) && !preferredDrink.contains("сок", ignoreCase = true) && !preferredDrink.contains("чай", ignoreCase = true),
             preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
             temperament = temperament,
             likesToasts = if (isChild) false else likesToasts,
@@ -774,11 +1221,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             likesSpotlight = likesSpotlight,
             characterNote = characterNote.trim()
         )
+        eventStorage.upsertGuestInDirectory(guest)
         _uiState.update { it.copy(guests = it.guests + guest) }
+        persistActiveEvent()
     }
 
     fun removeGuest(guestId: String) {
         _uiState.update { it.copy(guests = it.guests.filterNot { g -> g.id == guestId }) }
+        persistActiveEvent()
     }
 
     fun cycleGuestMood(guestId: String) {
@@ -1090,6 +1540,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         partyTickerJob?.cancel()
+        telegramOnboardingJob?.cancel()
         localAudioAnalyzer.stop()
         runCatching { mediaRecorder?.release() }
         rayaClient.disconnect()
