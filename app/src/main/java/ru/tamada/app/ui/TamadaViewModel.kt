@@ -1,0 +1,426 @@
+package ru.tamada.app.ui
+
+import android.app.Application
+import android.media.MediaRecorder
+import android.os.Build
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import ru.tamada.app.domain.DrinkInventoryItem
+import ru.tamada.app.domain.Guest
+import ru.tamada.app.domain.GuestMood
+import ru.tamada.app.domain.HostFeedItem
+import ru.tamada.app.domain.PacingMode
+import ru.tamada.app.domain.PartyDirector
+import ru.tamada.app.domain.PartyMode
+import ru.tamada.app.domain.PartyPhase
+import ru.tamada.app.domain.PartyPlan
+import ru.tamada.app.domain.TableObservation
+import ru.tamada.app.ipc.IpcConnectionState
+import ru.tamada.app.ipc.RayaIpcClient
+import ru.tamada.app.ipc.SkazIpcClient
+import java.io.File
+
+data class TamadaUiState(
+    val plan: PartyPlan = PartyPlan(),
+    val guests: List<Guest> = emptyList(),
+    val isLive: Boolean = false,
+    val partyStartedAtMs: Long = 0L,
+    val elapsedMinutes: Int = 0,
+    val currentPhase: PartyPhase = PartyPhase.WARMUP,
+    val observation: TableObservation = TableObservation(),
+    val feed: List<HostFeedItem> = emptyList(),
+    val skazState: IpcConnectionState = IpcConnectionState.FALLBACK,
+    val rayaState: IpcConnectionState = IpcConnectionState.FALLBACK,
+    val isSpeaking: Boolean = false,
+    val isRecordingSample: Boolean = false,
+    val recordingSecondsLeft: Int = 0,
+    val dimScreenForTripod: Boolean = false
+)
+
+class TamadaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val skazClient = SkazIpcClient(appContext)
+    private val rayaClient = RayaIpcClient(appContext)
+    private val director = PartyDirector()
+
+    private val _uiState = MutableStateFlow(TamadaUiState())
+    val uiState: StateFlow<TamadaUiState> = _uiState.asStateFlow()
+
+    private var partyTickerJob: Job? = null
+    private var lastHostSpeechAtMs: Long = 0L
+    private var lastToastAtMs: Long = 0L
+    private var mediaRecorder: MediaRecorder? = null
+
+    init {
+        skazClient.connect()
+        rayaClient.connect()
+
+        viewModelScope.launch {
+            skazClient.connectionState.collect { st ->
+                _uiState.update { it.copy(skazState = st) }
+            }
+        }
+        viewModelScope.launch {
+            skazClient.isSpeaking.collect { speaking ->
+                _uiState.update { it.copy(isSpeaking = speaking) }
+                // Echo avoidance: pause Raya mic while Skaz speaks
+                if (_uiState.value.isLive) {
+                    if (speaking) rayaClient.stopListening() else rayaClient.startListening()
+                }
+            }
+        }
+        viewModelScope.launch {
+            rayaClient.connectionState.collect { st ->
+                _uiState.update { it.copy(rayaState = st) }
+            }
+        }
+        viewModelScope.launch {
+            rayaClient.ambientStats.collect { stats ->
+                _uiState.update { state ->
+                    state.copy(
+                        observation = state.observation.copy(
+                            silenceSeconds = stats.silenceSeconds,
+                            roomEnergyDb = stats.roomEnergyDb
+                        )
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            rayaClient.transcripts.collect { event ->
+                val speakerId = event.speakerGuestId
+                if (speakerId != null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            guests = state.guests.map { g ->
+                                if (g.id == speakerId) {
+                                    g.copy(lastSpokeAtMs = event.timestampMs, mood = GuestMood.ACTIVE)
+                                } else {
+                                    g
+                                }
+                            }
+                        )
+                    }
+                }
+                if (event.isWakeWordTriggered && _uiState.value.isLive) {
+                    triggerAction(PartyDirector.ActionType.SILENCE_BREAKER)
+                }
+            }
+        }
+    }
+
+    fun reconnectIpc() {
+        skazClient.connect()
+        rayaClient.connect()
+    }
+
+    fun updatePartyMode(mode: PartyMode) {
+        _uiState.update { it.copy(plan = it.plan.copy(mode = mode)) }
+    }
+
+    fun updateDurationHours(hours: Int) {
+        val minutes = (hours.coerceIn(1, 8)) * 60
+        _uiState.update { it.copy(plan = it.plan.copy(durationMinutes = minutes)) }
+    }
+
+    fun updateDrinkBottles(drinkId: String, delta: Int) {
+        _uiState.update { state ->
+            val updated = state.plan.drinks.map { d ->
+                if (d.id == drinkId) d.copy(totalBottles = (d.totalBottles + delta).coerceIn(0, 30)) else d
+            }
+            state.copy(plan = state.plan.copy(drinks = updated))
+        }
+    }
+
+    fun addDrinkItem(name: String, bottles: Int, servingsPerBottle: Int = 5) {
+        if (name.isBlank()) return
+        _uiState.update { state ->
+            val list = state.plan.drinks + DrinkInventoryItem(
+                name = name.trim(),
+                totalBottles = bottles.coerceIn(1, 30),
+                servingsPerBottle = servingsPerBottle
+            )
+            state.copy(plan = state.plan.copy(drinks = list))
+        }
+    }
+
+    fun setPacingMode(mode: PacingMode) {
+        _uiState.update { it.copy(plan = it.plan.copy(pacingMode = mode)) }
+    }
+
+    fun toggleTripodDimScreen() {
+        _uiState.update { it.copy(dimScreenForTripod = !it.dimScreenForTripod) }
+    }
+
+    /**
+     * Enrolls a guest on arrival: records a 10-second voice sample and hands its URI to Raya
+     * for local speaker embedding extraction.
+     */
+    fun recordAndAddGuest(name: String, isChild: Boolean, preferredDrink: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || _uiState.value.isRecordingSample) return
+
+        viewModelScope.launch {
+            val guest = Guest(
+                name = trimmed,
+                isChild = isChild,
+                preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink
+            )
+
+            val samplesDir = File(appContext.filesDir, "guest_samples").apply { mkdirs() }
+            val audioFile = File(samplesDir, "${guest.id}.m4a")
+            var recorded = false
+
+            try {
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(appContext)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                recorder.setAudioSamplingRate(16000)
+                recorder.setAudioEncodingBitRate(64000)
+                recorder.setOutputFile(audioFile.absolutePath)
+                recorder.prepare()
+                recorder.start()
+                mediaRecorder = recorder
+
+                _uiState.update { it.copy(isRecordingSample = true, recordingSecondsLeft = 10) }
+                for (sec in 10 downTo 1) {
+                    _uiState.update { it.copy(recordingSecondsLeft = sec) }
+                    delay(1000L)
+                }
+                recorder.stop()
+                recorder.release()
+                mediaRecorder = null
+                recorded = true
+            } catch (_: Exception) {
+                runCatching { mediaRecorder?.release() }
+                mediaRecorder = null
+            } finally {
+                _uiState.update { it.copy(isRecordingSample = false, recordingSecondsLeft = 0) }
+            }
+
+            var enrolledInRaya = false
+            if (recorded && audioFile.exists()) {
+                val uri = FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    audioFile
+                )
+                enrolledInRaya = rayaClient.enrollSpeaker(guest.id, guest.name, uri.toString())
+            }
+
+            val finalGuest = guest.copy(
+                voiceEnrolled = enrolledInRaya || recorded,
+                faceCaptured = true,
+                voiceSamplePath = if (recorded) audioFile.absolutePath else null
+            )
+            _uiState.update { it.copy(guests = it.guests + finalGuest) }
+        }
+    }
+
+    fun addGuestQuick(name: String, isChild: Boolean, preferredDrink: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val guest = Guest(
+            name = trimmed,
+            isChild = isChild,
+            preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink
+        )
+        _uiState.update { it.copy(guests = it.guests + guest) }
+    }
+
+    fun cycleGuestMood(guestId: String) {
+        val moods = GuestMood.entries
+        _uiState.update { state ->
+            state.copy(
+                guests = state.guests.map { g ->
+                    if (g.id == guestId) {
+                        val next = moods[(moods.indexOf(g.mood) + 1) % moods.size]
+                        g.copy(mood = next)
+                    } else {
+                        g
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateVisionMetrics(luminance: Float, motionScore: Float, summary: String) {
+        _uiState.update { state ->
+            state.copy(
+                observation = state.observation.copy(
+                    timestampMs = System.currentTimeMillis(),
+                    averageLuminance = luminance,
+                    motionScore = motionScore,
+                    summaryText = summary
+                )
+            )
+        }
+    }
+
+    fun startParty() {
+        if (_uiState.value.isLive) return
+        val now = System.currentTimeMillis()
+        lastHostSpeechAtMs = 0L
+        lastToastAtMs = now
+        _uiState.update {
+            it.copy(
+                isLive = true,
+                partyStartedAtMs = now,
+                elapsedMinutes = 0,
+                currentPhase = PartyPhase.WARMUP
+            )
+        }
+        rayaClient.startListening()
+
+        // Welcome line
+        val guestNames = _uiState.value.guests.joinToString(", ") { it.name }
+        val welcome = if (guestNames.isNotBlank()) {
+            "Всем привет! Я ваш Тамада на ближайшие ${_uiState.value.plan.durationMinutes / 60} часа. Рад видеть за столом: $guestNames! Объявляю вечер открытым!"
+        } else {
+            "Всем привет! Я ваш домашний Тамада. Ставьте меня на штатив, наполняйте бокалы — скучать сегодня не дадим!"
+        }
+        speakAndLog(
+            text = welcome,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+            postSfxId = null,
+            source = "Старт вечера"
+        )
+
+        partyTickerJob?.cancel()
+        partyTickerJob = viewModelScope.launch {
+            while (_uiState.value.isLive) {
+                delay(5000L)
+                val state = _uiState.value
+                val elapsedMin = ((System.currentTimeMillis() - state.partyStartedAtMs) / 60_000L).toInt()
+                val phase = director.computePhase(elapsedMin, state.plan.durationMinutes)
+                _uiState.update { it.copy(elapsedMinutes = elapsedMin, currentPhase = phase) }
+
+                val nowMs = System.currentTimeMillis()
+                val decision = director.evaluateAutomaticTrigger(
+                    plan = state.plan,
+                    guests = state.guests,
+                    observation = state.observation,
+                    elapsedMinutes = elapsedMin,
+                    secondsSinceLastHostSpeech = (nowMs - lastHostSpeechAtMs) / 1000L,
+                    secondsSinceLastToast = (nowMs - lastToastAtMs) / 1000L
+                )
+                if (decision != null) {
+                    executeDecision(decision)
+                }
+            }
+        }
+    }
+
+    fun stopParty() {
+        partyTickerJob?.cancel()
+        partyTickerJob = null
+        rayaClient.stopListening()
+        skazClient.stop()
+        _uiState.update { it.copy(isLive = false, dimScreenForTripod = false) }
+    }
+
+    fun triggerAction(actionType: PartyDirector.ActionType) {
+        val state = _uiState.value
+        val target = when (actionType) {
+            PartyDirector.ActionType.GAME_KIDS ->
+                state.guests.filter { it.isChild }.randomOrNull() ?: state.guests.randomOrNull()
+            PartyDirector.ActionType.TOAST ->
+                state.guests.filter { !it.isChild }.minByOrNull { it.toastsCount }
+            else -> state.guests.randomOrNull()
+        }
+        val decision = director.buildDecision(
+            actionType = actionType,
+            plan = state.plan,
+            guests = state.guests,
+            phase = state.currentPhase,
+            targetGuest = target,
+            observation = state.observation
+        )
+        viewModelScope.launch {
+            executeDecision(decision)
+        }
+    }
+
+    private suspend fun executeDecision(decision: PartyDirector.DirectorDecision) {
+        val llmReply = rayaClient.generateReply(
+            systemPrompt = decision.llmSystemPrompt,
+            userPrompt = decision.llmUserPrompt
+        )
+        val line = llmReply ?: decision.fallbackLine
+        val source = if (llmReply != null) "Raya LLM" else "Локальный сценарий"
+
+        if (decision.actionType == PartyDirector.ActionType.TOAST) {
+            lastToastAtMs = System.currentTimeMillis()
+            val adultCount = _uiState.value.guests.count { !it.isChild }.coerceAtLeast(1)
+            _uiState.update { state ->
+                val updatedGuests = state.guests.map { g ->
+                    if (!g.isChild && g.mood != GuestMood.AWAY) g.copy(toastsCount = g.toastsCount + 1) else g
+                }
+                val updatedDrinks = state.plan.drinks.mapIndexed { idx, d ->
+                    if (idx == 0) d.copy(consumedServings = d.consumedServings + adultCount) else d
+                }
+                state.copy(
+                    guests = updatedGuests,
+                    plan = state.plan.copy(drinks = updatedDrinks)
+                )
+            }
+        } else if (decision.actionType == PartyDirector.ActionType.PACE_SLOWDOWN_WATER) {
+            setPacingMode(PacingMode.SLOWED)
+        }
+
+        speakAndLog(
+            text = line,
+            voiceId = decision.voiceId,
+            preSfxId = decision.preSfxId,
+            postSfxId = decision.postSfxId,
+            source = source
+        )
+    }
+
+    private fun speakAndLog(
+        text: String,
+        voiceId: String,
+        preSfxId: String?,
+        postSfxId: String?,
+        source: String
+    ) {
+        lastHostSpeechAtMs = System.currentTimeMillis()
+        skazClient.speak(
+            text = text,
+            voiceId = voiceId,
+            preSfxId = preSfxId,
+            postSfxId = postSfxId
+        )
+        val item = HostFeedItem(
+            voiceId = voiceId,
+            preSfxId = preSfxId,
+            text = text,
+            source = source
+        )
+        _uiState.update { it.copy(feed = listOf(item) + it.feed.take(29)) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        partyTickerJob?.cancel()
+        runCatching { mediaRecorder?.release() }
+        rayaClient.disconnect()
+        skazClient.disconnect()
+    }
+}

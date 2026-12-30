@@ -1,0 +1,85 @@
+package ru.tamada.app.domain
+
+import java.util.UUID
+
+enum class PartyMode(val titleRu: String) {
+    FAMILY("Семейный (взрослые + дети)"),
+    ADULT("Взрослая компания"),
+    KIDS("Детский праздник")
+}
+
+enum class PartyPhase(val titleRu: String) {
+    WARMUP("Разогрев и знакомство"),
+    MAIN_FEAST("Основное застолье"),
+    ACTIVE_GAMES("Игры и конкурсы"),
+    COOL_DOWN("Спокойный темп и чай"),
+    FINALE("Финал вечера")
+}
+
+enum class PacingMode(val titleRu: String) {
+    NORMAL("Обычный темп"),
+    SLOWED("Замедленный (бережный)"),
+    PAUSED("Пауза на тосты")
+}
+
+enum class GuestMood(val labelRu: String) {
+    ACTIVE("Бодрый"),
+    QUIET("Притих"),
+    TIRED("Устал / нужна пауза"),
+    AWAY("Отошёл от стола")
+}
+
+data class DrinkInventoryItem(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val totalBottles: Int,
+    val servingsPerBottle: Int,
+    val consumedServings: Int = 0
+) {
+    val totalServings: Int get() = totalBottles * servingsPerBottle
+    val remainingServings: Int get() = (totalServings - consumedServings).coerceAtLeast(0)
+}
+
+data class PartyPlan(
+    val title: String = "Новогодний вечер",
+    val mode: PartyMode = PartyMode.FAMILY,
+    val durationMinutes: Int = 180,
+    val drinks: List<DrinkInventoryItem> = listOf(
+        DrinkInventoryItem(name = "Вино", totalBottles = 5, servingsPerBottle = 5),
+        DrinkInventoryItem(name = "Пиво", totalBottles = 3, servingsPerBottle = 2),
+        DrinkInventoryItem(name = "Водка", totalBottles = 3, servingsPerBottle = 10)
+    ),
+    val pacingMode: PacingMode = PacingMode.NORMAL
+)
+
+data class Guest(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val isChild: Boolean = false,
+    val preferredDrink: String = "Вино",
+    val toastsCount: Int = 0,
+    val mood: GuestMood = GuestMood.ACTIVE,
+    val voiceEnrolled: Boolean = false,
+    val faceCaptured: Boolean = false,
+    val voiceSamplePath: String? = null,
+    val facePhotoPath: String? = null,
+    val lastSpokeAtMs: Long = System.currentTimeMillis()
+)
+
+data class TableObservation(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val averageLuminance: Float = 0f,
+    val motionScore: Float = 0f,
+    val silenceSeconds: Int = 0,
+    val roomEnergyDb: Float = -40f,
+    val summaryText: String = "Ожидание анализа стола..."
+)
+
+data class HostFeedItem(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val voiceId: String,
+    val preSfxId: String?,
+    val text: String,
+    val source: String // "Raya LLM" or "Локальный сценарий"
+)
