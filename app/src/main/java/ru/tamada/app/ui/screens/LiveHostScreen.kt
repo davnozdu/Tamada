@@ -429,7 +429,7 @@ fun LiveHostScreen(
                                 onClick = { onToggleAutoVideo(!state.autoRecordToastVideo) },
                                 label = { Text("🎥 Видео тостов (${state.recordedToastVideosCount})") }
                             )
-                            val hasKids = state.plan.mode == ru.tamada.app.domain.PartyMode.KIDS_PARTY ||
+                            val hasKids = state.plan.mode == ru.tamada.app.domain.PartyMode.KIDS ||
                                 state.guests.any { it.isChild && it.isPresent }
                             if (hasKids) {
                                 AssistChip(

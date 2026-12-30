@@ -399,7 +399,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val state = _uiState.value
         val matchedGuest = state.guests.firstOrNull { it.name.equals(guestName, ignoreCase = true) }
-        val isChild = isChildPoem || matchedGuest?.isChild == true || state.plan.mode == PartyMode.KIDS_PARTY
+        val isChild = isChildPoem || matchedGuest?.isChild == true || state.plan.mode == PartyMode.KIDS
         val autoRec = state.autoRecordToastVideo
         _uiState.update {
             it.copy(
@@ -430,7 +430,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val name = speaking.guestName
         val stateNow = _uiState.value
         val matchedGuest = stateNow.guests.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        val isChild = matchedGuest?.isChild == true || stateNow.plan.mode == PartyMode.KIDS_PARTY
+        val isChild = matchedGuest?.isChild == true || stateNow.plan.mode == PartyMode.KIDS
 
         if (isChild) {
             skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME, 0.95f)
