@@ -105,8 +105,11 @@ class CloudMusicDispatcher(private val context: Context) {
     }
 
     /**
-     * Searches the user's personal Plex Media Server for a matching audio track (type=10)
-     * and streams it 100% in the background via Android MediaPlayer (zero screen activation!).
+     * Searches the user's personal Plex Media Server:
+     * 1) First tries exact Track/Artist search (/search?query=...&type=10)
+     * 2) If query is a mood/genre/decade (e.g., "джаз", "танцы", "90-е", "спокойный") or no direct title hit,
+     *    fetches shuffled tracks from the Plex music library and filters by Plex metadata (Genre / Mood / Year)!
+     * Streams the matched track 100% in the background via Android MediaPlayer (zero screen activation!).
      */
     suspend fun searchAndPlayPlexInBackground(
         serverUrl: String,
@@ -120,34 +123,26 @@ class CloudMusicDispatcher(private val context: Context) {
             return@withContext PlexPlayResult(false, errorMessage = "Настройте Plex URL и токен в ⚙️ Настройках")
         }
         runCatching {
-            val encodedQ = URLEncoder.encode(query.trim(), "UTF-8")
             val encodedTok = URLEncoder.encode(tok, "UTF-8")
-            val searchUrl = URL("$base/search?query=$encodedQ&type=10&X-Plex-Token=$encodedTok")
-            val conn = (searchUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode !in 200..299) {
-                val code = conn.responseCode
-                conn.disconnect()
-                return@runCatching PlexPlayResult(false, errorMessage = "Plex HTTP $code")
-            }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            conn.disconnect()
+            val trimmedQ = query.trim()
 
-            val metadata = JSONObject(body)
-                .optJSONObject("MediaContainer")
-                ?.optJSONArray("Metadata")
-            if (metadata == null || metadata.length() == 0) {
-                return@runCatching PlexPlayResult(false, errorMessage = "Трек «$query» не найден в вашей библиотеке Plex")
+            // 1) Direct track/artist search
+            var trackObj = findPlexTrackDirect(base, encodedTok, trimmedQ)
+
+            // 2) Metadata-based selection (Genre / Mood / Decade) from Plex music library
+            if (trackObj == null) {
+                trackObj = findPlexTrackByMetadata(base, encodedTok, trimmedQ)
             }
-            val trackObj = metadata.getJSONObject(0)
-            val title = trackObj.optString("title", query)
+
+            if (trackObj == null) {
+                return@runCatching PlexPlayResult(false, errorMessage = "В библиотеке Plex не найдено подходящих треков для «$trimmedQ»")
+            }
+
+            val title = trackObj.optString("title", trimmedQ)
             val artist = trackObj.optString("grandparentTitle", "").ifBlank {
                 trackObj.optString("originalTitle", "")
             }
+            val year = trackObj.optInt("parentYear", trackObj.optInt("year", 0))
             val partKey = trackObj.optJSONArray("Media")
                 ?.optJSONObject(0)
                 ?.optJSONArray("Part")
@@ -173,11 +168,109 @@ class CloudMusicDispatcher(private val context: Context) {
                 start()
             }
             plexPlayer = mp
-            val fullTitle = if (artist.isNotBlank()) "$artist — $title" else title
+            val yearSuffix = if (year > 1900) " ($year)" else ""
+            val fullTitle = if (artist.isNotBlank()) "$artist — $title$yearSuffix" else "$title$yearSuffix"
             PlexPlayResult(started = true, trackTitle = fullTitle)
         }.getOrElse { e ->
             PlexPlayResult(false, errorMessage = e.message ?: "Ошибка воспроизведения Plex")
         }
+    }
+
+    private fun findPlexTrackDirect(base: String, encodedTok: String, query: String): JSONObject? {
+        if (query.isBlank()) return null
+        val encodedQ = URLEncoder.encode(query, "UTF-8")
+        val json = plexGetJson("$base/search?query=$encodedQ&type=10&X-Plex-Token=$encodedTok") ?: return null
+        val meta = json.optJSONObject("MediaContainer")?.optJSONArray("Metadata") ?: return null
+        if (meta.length() == 0) return null
+        val idx = (0 until meta.length().coerceAtMost(5)).random()
+        return meta.optJSONObject(idx)
+    }
+
+    private fun findPlexTrackByMetadata(base: String, encodedTok: String, query: String): JSONObject? {
+        val sectionsJson = plexGetJson("$base/library/sections?X-Plex-Token=$encodedTok") ?: return null
+        val dirs = sectionsJson.optJSONObject("MediaContainer")?.optJSONArray("Directory") ?: return null
+        var musicSectionKey: String? = null
+        for (i in 0 until dirs.length()) {
+            val d = dirs.optJSONObject(i) ?: continue
+            if (d.optString("type") == "artist") {
+                musicSectionKey = d.optString("key")
+                break
+            }
+        }
+        if (musicSectionKey.isNullOrBlank()) return null
+
+        val tracksJson = plexGetJson(
+            "$base/library/sections/$musicSectionKey/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=60&X-Plex-Token=$encodedTok"
+        ) ?: return null
+        val meta = tracksJson.optJSONObject("MediaContainer")?.optJSONArray("Metadata") ?: return null
+        if (meta.length() == 0) return null
+
+        val low = query.lowercase()
+        val keywords = buildList {
+            if (low.contains("джаз") || low.contains("jazz") || low.contains("уют") || low.contains("cozy")) {
+                addAll(listOf("jazz", "acoustic", "lounge", "soul", "chill", "blues", "easy"))
+            }
+            if (low.contains("танц") || low.contains("dance") || low.contains("хит") || low.contains("party")) {
+                addAll(listOf("dance", "pop", "disco", "electronic", "club", "upbeat", "party", "funk"))
+            }
+            if (low.contains("тих") || low.contains("спокой") || low.contains("лаунж") || low.contains("quiet")) {
+                addAll(listOf("ambient", "chill", "lounge", "acoustic", "classical", "piano", "calm"))
+            }
+            if (low.contains("рок") || low.contains("rock")) add("rock")
+            if (low.contains("дет") || low.contains("kids")) addAll(listOf("kids", "children", "soundtrack", "disney"))
+            if (isEmpty()) add(low)
+        }
+        val wants90s = low.contains("90")
+        val wants80s = low.contains("80")
+
+        val matched = mutableListOf<JSONObject>()
+        for (i in 0 until meta.length()) {
+            val t = meta.optJSONObject(i) ?: continue
+            val year = t.optInt("parentYear", t.optInt("year", 0))
+            if (wants90s && year in 1990..1999) {
+                matched.add(t)
+                continue
+            }
+            if (wants80s && year in 1980..1989) {
+                matched.add(t)
+                continue
+            }
+            val metaBlob = buildString {
+                append(t.optString("title", "")).append(' ')
+                append(t.optString("grandparentTitle", "")).append(' ')
+                append(t.optString("parentTitle", "")).append(' ')
+                val genres = t.optJSONArray("Genre")
+                if (genres != null) {
+                    for (g in 0 until genres.length()) append(genres.optJSONObject(g)?.optString("tag", "")).append(' ')
+                }
+                val moods = t.optJSONArray("Mood")
+                if (moods != null) {
+                    for (m in 0 until moods.length()) append(moods.optJSONObject(m)?.optString("tag", "")).append(' ')
+                }
+            }.lowercase()
+            if (keywords.any { kw -> kw.length >= 3 && metaBlob.contains(kw) }) {
+                matched.add(t)
+            }
+        }
+        return if (matched.isNotEmpty()) matched.random() else meta.optJSONObject(0)
+    }
+
+    private fun plexGetJson(urlStr: String): JSONObject? {
+        return runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            JSONObject(body)
+        }.getOrNull()
     }
 
     fun setPlexBackgroundVolume(volume: Float) {
