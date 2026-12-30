@@ -59,6 +59,7 @@ fun SetupScreen(
     onTestLlm: () -> Unit,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onRunBenchmark: () -> Unit,
     onNextToGuests: () -> Unit
 ) {
     Column(
@@ -276,6 +277,34 @@ fun SetupScreen(
         }
 
         Spacer(Modifier.height(4.dp))
+
+        // Local Neural Network Benchmark card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Локальные нейросети (MediaPipe)", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(
+                        onClick = onRunBenchmark,
+                        enabled = !state.isRunningBenchmark
+                    ) {
+                        Text(if (state.isRunningBenchmark) "Замер..." else "Бенчмарк")
+                    }
+                }
+                state.benchmarkReport?.let { report ->
+                    Text(report, style = MaterialTheme.typography.bodySmall)
+                } ?: Text(
+                    "Замерит скорость FaceDetector + PoseLandmarker на CPU и GPU + сжатие JPEG 512px.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
 
         // Auto-update card (GitHub Releases)
         Card(

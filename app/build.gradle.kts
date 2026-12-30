@@ -16,6 +16,7 @@ val keystoreProps = Properties().apply {
 android {
     namespace = "ru.tamada.app"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "ru.tamada.app"
@@ -85,6 +86,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mediapipe.tasks.vision)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

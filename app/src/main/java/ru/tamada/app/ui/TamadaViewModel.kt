@@ -36,6 +36,8 @@ import ru.tamada.app.llm.ReasoningEffort
 import ru.tamada.app.update.AppUpdater
 import ru.tamada.app.update.ReleaseInfo
 import ru.tamada.app.update.UpdateCheckResult
+import ru.tamada.app.vision.LocalNeuralVisionEngine
+import ru.tamada.app.vision.LocalVisionMetrics
 import java.io.File
 
 data class TamadaUiState(
@@ -62,7 +64,10 @@ data class TamadaUiState(
     val availableUpdate: ReleaseInfo? = null,
     val updateStatus: String? = null,
     val isCheckingUpdate: Boolean = false,
-    val updateDownloadProgress: Int? = null
+    val updateDownloadProgress: Int? = null,
+    val localVision: LocalVisionMetrics = LocalVisionMetrics(),
+    val benchmarkReport: String? = null,
+    val isRunningBenchmark: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -440,10 +445,25 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateVisionMetrics(luminance: Float, motionScore: Float, summary: String) {
+    fun runNeuralBenchmark() {
+        if (_uiState.value.isRunningBenchmark) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningBenchmark = true, benchmarkReport = "Запускаем замер MediaPipe (CPU vs GPU)...") }
+            val report = LocalNeuralVisionEngine.runBenchmark(appContext)
+            _uiState.update { it.copy(isRunningBenchmark = false, benchmarkReport = report) }
+        }
+    }
+
+    fun updateVisionMetrics(
+        luminance: Float,
+        motionScore: Float,
+        localVision: LocalVisionMetrics,
+        summary: String
+    ) {
         _uiState.update { state ->
-            val displaySummary = state.visionAiSummary?.let { "$it ($summary)" } ?: summary
+            val displaySummary = state.visionAiSummary?.let { "$it | $summary" } ?: summary
             state.copy(
+                localVision = localVision,
                 observation = state.observation.copy(
                     timestampMs = System.currentTimeMillis(),
                     averageLuminance = luminance,

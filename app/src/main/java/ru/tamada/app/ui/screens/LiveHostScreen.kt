@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
 import ru.tamada.app.ui.TamadaUiState
+import ru.tamada.app.vision.LocalVisionMetrics
 import ru.tamada.app.vision.TableVisionAnalyzer
 import java.util.concurrent.Executors
 
@@ -54,7 +55,7 @@ import java.util.concurrent.Executors
 fun LiveHostScreen(
     state: TamadaUiState,
     hasCameraPermission: Boolean,
-    onVisionMetrics: (Float, Float, String) -> Unit,
+    onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
     onVisionSnapshot: (String) -> Unit,
     onTriggerAction: (PartyDirector.ActionType) -> Unit,
     onCycleGuestMood: (String) -> Unit,
@@ -214,17 +215,28 @@ fun LiveHostScreen(
 private fun TripodCameraPreview(
     modifier: Modifier = Modifier,
     snapshotIntervalMs: Long,
-    onVisionMetrics: (Float, Float, String) -> Unit,
+    onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
     onVisionSnapshot: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val analyzer = remember {
+        TableVisionAnalyzer(
+            context = context,
+            snapshotIntervalMsProvider = { snapshotIntervalMs },
+            onMetrics = onVisionMetrics,
+            onSnapshotBase64 = onVisionSnapshot
+        )
+    }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
 
     DisposableEffect(Unit) {
-        onDispose { analysisExecutor.shutdown() }
+        onDispose {
+            analyzer.close()
+            analysisExecutor.shutdown()
+        }
     }
 
     Box(modifier = modifier) {
@@ -242,14 +254,7 @@ private fun TripodCameraPreview(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                         .also {
-                            it.setAnalyzer(
-                                analysisExecutor,
-                                TableVisionAnalyzer(
-                                    snapshotIntervalMsProvider = { snapshotIntervalMs },
-                                    onMetrics = onVisionMetrics,
-                                    onSnapshotBase64 = onVisionSnapshot
-                                )
-                            )
+                            it.setAnalyzer(analysisExecutor, analyzer)
                         }
                     val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
                         CameraSelector.DEFAULT_BACK_CAMERA

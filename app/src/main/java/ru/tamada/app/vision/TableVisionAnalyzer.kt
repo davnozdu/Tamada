@@ -1,5 +1,6 @@
 package ru.tamada.app.vision
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.camera.core.ImageAnalysis
@@ -8,20 +9,32 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /**
- * Thermal-friendly CameraX analyzer (~1 FPS for cheap luminance/motion metrics)
- * plus periodic 512px JPEG snapshot capture (e.g., every 10-30s) for multimodal
- * Vision LLMs (ChatGPT / Gemini) using detail="low" (~85 tokens/frame on OpenAI).
+ * Thermal-friendly CameraX analyzer (~1 FPS):
+ * 1) Computes cheap luminance/motion metrics on Y-plane.
+ * 2) Runs local MediaPipe FaceDetector + PoseLandmarker (people count, raised hands/glasses, ms timing).
+ * 3) Periodically emits a 512px JPEG Base64 snapshot for multimodal Vision LLMs (ChatGPT / Gemini).
  */
 class TableVisionAnalyzer(
+    context: Context,
     private val minIntervalMs: Long = 1000L,
     private val snapshotIntervalMsProvider: () -> Long = { 15_000L },
-    private val onMetrics: (luminance: Float, motionScore: Float, summary: String) -> Unit,
+    private val onMetrics: (
+        luminance: Float,
+        motionScore: Float,
+        localVision: LocalVisionMetrics,
+        summary: String
+    ) -> Unit,
     private val onSnapshotBase64: (String) -> Unit = {}
 ) : ImageAnalysis.Analyzer {
 
+    private val neuralEngine = LocalNeuralVisionEngine(context.applicationContext)
     private var lastAnalyzedAtMs = 0L
     private var lastSnapshotAtMs = 0L
     private var previousSample: ByteArray? = null
+
+    fun close() {
+        neuralEngine.close()
+    }
 
     override fun analyze(image: ImageProxy) {
         val now = System.currentTimeMillis()
@@ -36,7 +49,6 @@ class TableVisionAnalyzer(
             val totalBytes = yPlane.remaining()
             if (totalBytes <= 0) return
 
-            // Downsample stride for ultra-low thermal footprint on tripod
             val step = (totalBytes / 512).coerceAtLeast(1)
             val sampleSize = totalBytes / step
             val currentSample = ByteArray(sampleSize)
@@ -64,52 +76,65 @@ class TableVisionAnalyzer(
             }
             previousSample = currentSample
 
+            // Convert once to compact 512px bitmap for both MediaPipe and optional Cloud Vision JPEG
+            val scaledBitmap = toCompactBitmap(image, maxSide = 512)
+            val visionMetrics = if (scaledBitmap != null) {
+                neuralEngine.analyzeBitmap(scaledBitmap)
+            } else {
+                LocalVisionMetrics()
+            }
+
             val lightDesc = when {
-                avgLuma < 45f -> "полумрак (гирлянды/свечи)"
-                avgLuma < 120f -> "уютный комнатный свет"
-                else -> "яркое освещение"
+                avgLuma < 45f -> "полумрак"
+                avgLuma < 120f -> "комнатный свет"
+                else -> "ярко"
             }
-            val activityDesc = when {
-                motion < 4f -> "за столом спокойно"
-                motion < 12f -> "умеренное движение"
-                else -> "активное оживление в кадре"
+            val peopleDesc = when {
+                visionMetrics.peopleCount == 0 -> "в кадре никого нет"
+                visionMetrics.raisedHandsCount > 0 -> "людей: ${visionMetrics.peopleCount}, подняты руки/бокалы: ${visionMetrics.raisedHandsCount}"
+                else -> "людей в кадре: ${visionMetrics.peopleCount} (лиц: ${visionMetrics.facesCount})"
             }
+            val timingDesc = "${visionMetrics.delegateName} ${"%.0f".format(visionMetrics.faceMs + visionMetrics.poseMs)}мс"
 
-            onMetrics(avgLuma, motion, "$activityDesc, $lightDesc")
+            onMetrics(avgLuma, motion, visionMetrics, "$peopleDesc • $lightDesc • $timingDesc")
 
-            // Periodic low-res JPEG snapshot for multimodal Vision (ChatGPT / Gemini)
             val snapshotInterval = snapshotIntervalMsProvider().coerceAtLeast(5_000L)
-            if (now - lastSnapshotAtMs >= snapshotInterval) {
+            if (scaledBitmap != null && now - lastSnapshotAtMs >= snapshotInterval) {
                 lastSnapshotAtMs = now
-                val base64 = encodeCompactJpegBase64(image)
+                val base64 = encodeJpegBase64(scaledBitmap)
                 if (base64 != null) {
                     onSnapshotBase64(base64)
                 }
             }
+            scaledBitmap?.recycle()
         } finally {
             image.close()
         }
     }
 
-    private fun encodeCompactJpegBase64(image: ImageProxy): String? {
+    private fun toCompactBitmap(image: ImageProxy, maxSide: Int): Bitmap? {
         return runCatching {
             val bitmap = image.toBitmap()
-            val maxSide = 512
             val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
-            val scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
+            if (scale < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
                     bitmap,
                     (bitmap.width * scale).toInt().coerceAtLeast(1),
                     (bitmap.height * scale).toInt().coerceAtLeast(1),
                     true
                 )
+                bitmap.recycle()
+                scaled
             } else {
                 bitmap
             }
+        }.getOrNull()
+    }
+
+    private fun encodeJpegBase64(bitmap: Bitmap): String? {
+        return runCatching {
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
-            if (scaled !== bitmap) scaled.recycle()
-            bitmap.recycle()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }.getOrNull()
     }

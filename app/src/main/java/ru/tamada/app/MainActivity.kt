@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                                 onTestLlm = vm::testLlmConnection,
                                 onCheckUpdate = vm::checkForAppUpdate,
                                 onInstallUpdate = vm::downloadAndInstallUpdate,
+                                onRunBenchmark = vm::runNeuralBenchmark,
                                 onNextToGuests = { navController.navigate("guests") }
                             )
                         }
