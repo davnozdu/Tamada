@@ -70,7 +70,9 @@ fun LiveHostScreen(
     onConfirmGuestFloor: (String) -> Unit,
     onFinishGuestFloor: () -> Unit,
     onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
-    onToggleMusic: () -> Unit
+    onToggleMusic: () -> Unit,
+    onSetZoom: (Float) -> Unit,
+    onFlipCamera: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -136,6 +138,10 @@ fun LiveHostScreen(
                     .fillMaxWidth()
                     .height(170.dp),
                 snapshotIntervalMs = state.llmConfig.visionIntervalSeconds * 1000L,
+                zoomRatio = state.cameraZoomRatio,
+                useFrontCamera = state.useFrontCamera,
+                onSetZoom = onSetZoom,
+                onFlipCamera = onFlipCamera,
                 onVisionMetrics = onVisionMetrics,
                 onVisionSnapshot = onVisionSnapshot
             )
@@ -172,6 +178,13 @@ fun LiveHostScreen(
                     "🎤 ${obs.audioVibeLabel} (${"%.0f".format(obs.roomEnergyDb)} дБ) • Тишина: ${obs.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
                     style = MaterialTheme.typography.bodySmall
                 )
+                state.hostRemoteAddress?.let { addr ->
+                    Text(
+                        "📡 Пульт (2-й телефон): $addr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
             }
         }
 
@@ -350,6 +363,10 @@ fun LiveHostScreen(
 private fun TripodCameraPreview(
     modifier: Modifier = Modifier,
     snapshotIntervalMs: Long,
+    zoomRatio: Float,
+    useFrontCamera: Boolean,
+    onSetZoom: (Float) -> Unit,
+    onFlipCamera: () -> Unit,
     onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
     onVisionSnapshot: (String) -> Unit
 ) {
@@ -365,8 +382,6 @@ private fun TripodCameraPreview(
         )
     }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
-    var zoomRatio by remember { mutableFloatStateOf(1f) }
-    var useFrontCamera by remember { mutableStateOf(false) }
     val previewView = remember { PreviewView(context) }
 
     DisposableEffect(Unit) {
@@ -374,6 +389,12 @@ private fun TripodCameraPreview(
             analyzer.close()
             analysisExecutor.shutdown()
         }
+    }
+
+    LaunchedEffect(zoomRatio, boundCamera) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 3f
+        cam.cameraControl.setZoomRatio(zoomRatio.coerceIn(1f, maxZoom))
     }
 
     LaunchedEffect(useFrontCamera) {
@@ -404,7 +425,6 @@ private fun TripodCameraPreview(
             runCatching {
                 provider.unbindAll()
                 boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                zoomRatio = 1f
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -423,17 +443,12 @@ private fun TripodCameraPreview(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             AssistChip(
-                onClick = { useFrontCamera = !useFrontCamera },
+                onClick = onFlipCamera,
                 label = { Text(if (useFrontCamera) "🔄 Фронт" else "🔄 Тыл") }
             )
             listOf(1f, 2f, 3f).forEach { targetZoom ->
                 AssistChip(
-                    onClick = {
-                        val maxZoom = boundCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 3f
-                        val clamped = targetZoom.coerceAtMost(maxZoom)
-                        zoomRatio = clamped
-                        boundCamera?.cameraControl?.setZoomRatio(clamped)
-                    },
+                    onClick = { onSetZoom(targetZoom) },
                     label = {
                         Text(
                             if (zoomRatio == targetZoom) "[${targetZoom.toInt()}x]" else "${targetZoom.toInt()}x"

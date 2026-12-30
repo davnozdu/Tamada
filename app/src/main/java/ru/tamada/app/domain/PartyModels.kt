@@ -32,7 +32,10 @@ enum class ToastFrequency(val titleRu: String, val intervalMinutes: Int) {
 data class ScenarioSettings(
     val occasion: PartyOccasion = PartyOccasion.OLD_FRIENDS,
     val atmosphere: PartyAtmosphere = PartyAtmosphere.JOYFUL,
-    val toastFrequency: ToastFrequency = ToastFrequency.MODERATE,
+    val enableToasts: Boolean = false,
+    val toastIntervalMinutes: Int = 20,
+    val randomToastInterval: Boolean = true,
+    val toastFrequency: ToastFrequency = ToastFrequency.NONE,
     val isAdult18Plus: Boolean = false,
     val allowSpicyJokes: Boolean = false,
     val allowProfanity: Boolean = false,
@@ -40,7 +43,13 @@ data class ScenarioSettings(
     val hasGifts: Boolean = true,
     val customDescription: String = "",
     val scenarioScript: String = ""
-)
+) {
+    fun toastSummaryRu(): String = when {
+        !enableToasts -> "Без тостов"
+        randomToastInterval -> "Случайно (от $toastIntervalMinutes мин)"
+        else -> "Раз в $toastIntervalMinutes мин"
+    }
+}
 
 enum class PartyPhase(val titleRu: String) {
     WARMUP("Разогрев и знакомство"),

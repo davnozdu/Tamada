@@ -76,19 +76,24 @@ class PartyDirector {
             return buildDecision(type, plan, guests, phase, quietGuest, observation)
         }
 
-        // 3. Toast schedule driven directly by ScenarioSettings.toastFrequency
-        val toastIntervalMin = plan.scenario.toastFrequency.intervalMinutes
-        if (toastIntervalMin > 0 &&
+        // 3. Toast schedule driven directly by ScenarioSettings (OFF by default; supports random range)
+        val sc = plan.scenario
+        if (sc.enableToasts &&
+            sc.toastIntervalMinutes > 0 &&
             plan.mode != PartyMode.KIDS &&
-            plan.scenario.occasion != PartyOccasion.KIDS_PARTY &&
+            sc.occasion != PartyOccasion.KIDS_PARTY &&
             plan.pacingMode != PacingMode.PAUSED
         ) {
-            val baseIntervalSec = toastIntervalMin * 60L
-            val effectiveInterval = if (plan.pacingMode == PacingMode.SLOWED || phase == PartyPhase.COOL_DOWN) {
-                (baseIntervalSec * 1.6f).toLong()
+            val minSec = sc.toastIntervalMinutes * 60L
+            val jitterFactor = if (sc.randomToastInterval) {
+                // Deterministic pseudo-random jitter per toast window between 1.0x and 1.55x min interval
+                val bucket = (elapsedMinutes / sc.toastIntervalMinutes.coerceAtLeast(1))
+                1.0f + ((bucket * 37 + 13) % 55) / 100f
             } else {
-                baseIntervalSec
+                1.0f
             }
+            val paceMultiplier = if (plan.pacingMode == PacingMode.SLOWED || phase == PartyPhase.COOL_DOWN) 1.5f else 1.0f
+            val effectiveInterval = (minSec * jitterFactor * paceMultiplier).toLong()
             if (secondsSinceLastToast >= effectiveInterval) {
                 // Respect guest boundaries & presence: only pick present adults who welcome toasts
                 val target = activeGuests
@@ -113,7 +118,7 @@ class PartyDirector {
             appendLine("Длительность: ${plan.durationMinutes / 60} ч.")
             appendLine("Повод/компания: ${sc.occasion.titleRu}")
             appendLine("Атмосфера: ${sc.atmosphere.titleRu}")
-            appendLine("Частота тостов: ${sc.toastFrequency.titleRu}")
+            appendLine("Частота тостов: ${sc.toastSummaryRu()}")
             appendLine("Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}")
             appendLine("Пошлые/пикантные шутки: ${if (sc.allowSpicyJokes) "допускаются" else "строго НЕТ"}")
             appendLine("Крепкое словцо/мат: ${if (sc.allowProfanity) "слегка допускается" else "строго НЕТ"}")
@@ -156,7 +161,7 @@ class PartyDirector {
 
         return buildString {
             appendLine("План вечера ($hours ч.) — ${sc.occasion.titleRu}")
-            appendLine("Участники: $names. Тосты: ${sc.toastFrequency.titleRu}.")
+            appendLine("Участники: $names. Тосты: ${sc.toastSummaryRu()}.")
             appendLine(toneLine)
             appendLine()
             appendLine("• 0:00–0:30 Разогрев: приветствие, первый объединяющий тост, $icebreaker")

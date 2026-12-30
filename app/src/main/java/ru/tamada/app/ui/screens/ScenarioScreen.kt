@@ -18,6 +18,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,8 +28,8 @@ import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.PartyAtmosphere
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.ScenarioSettings
-import ru.tamada.app.domain.ToastFrequency
 import ru.tamada.app.ui.TamadaUiState
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,18 +83,38 @@ fun ScenarioScreen(
             }
         }
 
-        // 3. Toast frequency
-        Text("Как часто говорить тосты", style = MaterialTheme.typography.titleMedium)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        // 3. Toasts: Toggle (OFF by default) + Slider (minutes) + Random interval switch
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
-            ToastFrequency.entries.forEach { freq ->
-                FilterChip(
-                    selected = sc.toastFrequency == freq,
-                    onClick = { onUpdateScenario(sc.copy(toastFrequency = freq)) },
-                    label = { Text(freq.titleRu) }
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ToggleRow(
+                    title = "🥂 Тосты по ходу вечера",
+                    subtitle = if (sc.enableToasts) sc.toastSummaryRu() else "По умолчанию выключено (без тостов)",
+                    checked = sc.enableToasts,
+                    onCheckedChange = { onUpdateScenario(sc.copy(enableToasts = it)) }
                 )
+                if (sc.enableToasts) {
+                    ToggleRow(
+                        title = "Случайный интервал",
+                        subtitle = "Не по часам, а естественно (от минимума и чуть реже)",
+                        checked = sc.randomToastInterval,
+                        onCheckedChange = { onUpdateScenario(sc.copy(randomToastInterval = it)) }
+                    )
+                    val label = if (sc.randomToastInterval) {
+                        "Минимальный интервал: ${sc.toastIntervalMinutes} мин"
+                    } else {
+                        "Интервал между тостами: ${sc.toastIntervalMinutes} мин"
+                    }
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = sc.toastIntervalMinutes.toFloat(),
+                        onValueChange = { onUpdateScenario(sc.copy(toastIntervalMinutes = it.roundToInt())) },
+                        valueRange = 5f..60f,
+                        steps = 10
+                    )
+                }
             }
         }
 

@@ -48,6 +48,9 @@ import ru.tamada.app.telegram.TelegramBotClient
 import ru.tamada.app.telegram.TelegramConfig
 import ru.tamada.app.telegram.TelegramConfigStore
 import ru.tamada.app.telegram.TelegramDiscoveredChat
+import org.json.JSONArray
+import org.json.JSONObject
+import ru.tamada.app.remote.TamadaRemoteServer
 import ru.tamada.app.storage.EventStorage
 import ru.tamada.app.update.AppUpdater
 import ru.tamada.app.update.ReleaseInfo
@@ -111,7 +114,10 @@ data class TamadaUiState(
     val telegramStatus: String? = null,
     val discoveredTelegramChats: List<TelegramDiscoveredChat> = emptyList(),
     val isBusyTelegram: Boolean = false,
-    val isTelegramOnboardingActive: Boolean = false
+    val isTelegramOnboardingActive: Boolean = false,
+    val hostRemoteAddress: String? = null,
+    val cameraZoomRatio: Float = 1f,
+    val useFrontCamera: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -125,6 +131,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val telegramConfigStore = TelegramConfigStore(appContext)
     private val telegramClient = TelegramBotClient()
     private val eventStorage = EventStorage(appContext)
+    private val remoteServer = TamadaRemoteServer(appContext)
     private val appUpdater = AppUpdater(appContext)
     private val localAudioAnalyzer = LocalAudioAnalyzer()
     private val director = PartyDirector()
@@ -1468,12 +1475,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val now = System.currentTimeMillis()
         lastHostSpeechAtMs = 0L
         lastToastAtMs = now
+        val addr = startHostRemoteServer()
         _uiState.update {
             it.copy(
                 isLive = true,
                 partyStartedAtMs = now,
                 elapsedMinutes = 0,
-                currentPhase = PartyPhase.WARMUP
+                currentPhase = PartyPhase.WARMUP,
+                hostRemoteAddress = addr
             )
         }
         rayaClient.startListening()
@@ -1557,11 +1566,118 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun stopParty() {
         partyTickerJob?.cancel()
         partyTickerJob = null
+        remoteServer.stop()
         localAudioAnalyzer.stop()
         rayaClient.stopListening()
         skazClient.stopBackgroundMusic()
         skazClient.stop()
-        _uiState.update { it.copy(isLive = false, dimScreenForTripod = false, isMusicPlaying = false) }
+        _uiState.update { it.copy(isLive = false, dimScreenForTripod = false, isMusicPlaying = false, hostRemoteAddress = null) }
+    }
+
+    fun setCameraZoom(ratio: Float) {
+        _uiState.update { it.copy(cameraZoomRatio = ratio.coerceIn(1f, 5f)) }
+    }
+
+    fun flipCamera() {
+        _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera, cameraZoomRatio = 1f) }
+    }
+
+    fun announceGuestWantsToast(guestName: String) {
+        val clean = guestName.trim().ifBlank { "наш гость" }
+        skazClient.stop()
+        if (_uiState.value.isMusicPlaying) {
+            skazClient.setBackgroundMusicVolume(0.10f)
+        }
+        _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(clean)) }
+        speakAndLog(
+            text = "Внимание за стол! $clean хочет сказать тост! Друзья, передаю слово, а я замолкаю и слушаю.",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK,
+            postSfxId = null,
+            source = "Пульт -> Тост ($clean)"
+        )
+    }
+
+    private fun startHostRemoteServer(): String {
+        return remoteServer.start(
+            scope = viewModelScope,
+            statusJsonProvider = {
+                val st = _uiState.value
+                JSONObject().apply {
+                    put("eventTitle", st.eventTitle)
+                    put("isLive", st.isLive)
+                    put("elapsedMinutes", st.elapsedMinutes)
+                    put("phaseTitle", st.currentPhase.titleRu)
+                    put("cameraSummary", st.observation.summaryText)
+                    put("isMusicPlaying", st.isMusicPlaying)
+                    put("guests", JSONArray(st.guests.filter { it.isPresent }.map { it.name }))
+                }.toString()
+            },
+            onCommand = { cmd ->
+                val action = cmd.optString("action", "")
+                val guestName = cmd.optString("guestName", "")
+                val value = cmd.optString("value", "")
+                val replyMsg = when (action) {
+                    "guest_toast" -> {
+                        announceGuestWantsToast(guestName)
+                        "Объявили тост: $guestName"
+                    }
+                    "toast" -> {
+                        triggerAction(PartyDirector.ActionType.TOAST)
+                        "Запустили тост"
+                    }
+                    "open_floor" -> {
+                        askOpenFloor()
+                        "Спросили, кто хочет слово"
+                    }
+                    "gifts" -> {
+                        triggerAction(PartyDirector.ActionType.GIFT_TIME)
+                        "Объявили время подарков"
+                    }
+                    "game_adult" -> {
+                        triggerAction(PartyDirector.ActionType.GAME_ADULT)
+                        "Запустили шараду"
+                    }
+                    "game_kids" -> {
+                        triggerAction(PartyDirector.ActionType.GAME_KIDS)
+                        "Запустили игру для детей"
+                    }
+                    "dance" -> {
+                        startDanceBreak()
+                        "Запустили танцевальную паузу"
+                    }
+                    "music_toggle" -> {
+                        toggleBackgroundMusic()
+                        "Переключили музыку"
+                    }
+                    "silence" -> {
+                        interruptHostNow()
+                        "Тамада замолчал"
+                    }
+                    "zoom" -> {
+                        val z = value.toFloatOrNull() ?: 1f
+                        setCameraZoom(z)
+                        "Зум камеры: ${z.toInt()}x"
+                    }
+                    "flip_camera" -> {
+                        flipCamera()
+                        "Переключили камеру"
+                    }
+                    "sfx" -> {
+                        val q = when (value) {
+                            "glass_clink" -> "clinking wine glasses cheers"
+                            "applause" -> "warm crowd applause"
+                            "laughter" -> "friendly party laughter"
+                            else -> value
+                        }
+                        triggerSoundEffect(value, q, value)
+                        "Звук: $value"
+                    }
+                    else -> "Неизвестная команда: $action"
+                }
+                JSONObject().put("ok", true).put("message", replyMsg).toString()
+            }
+        )
     }
 
     fun triggerAction(actionType: PartyDirector.ActionType) {
@@ -1703,6 +1819,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         partyTickerJob?.cancel()
         telegramOnboardingJob?.cancel()
+        remoteServer.stop()
         localAudioAnalyzer.stop()
         runCatching { mediaRecorder?.release() }
         rayaClient.disconnect()

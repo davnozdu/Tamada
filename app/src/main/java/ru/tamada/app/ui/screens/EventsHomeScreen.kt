@@ -47,7 +47,8 @@ fun EventsHomeScreen(
     onOpenEvent: (EventCard) -> Unit,
     onExportEvent: (EventCard) -> Unit,
     onDeleteEvent: (String) -> Unit,
-    onImportEventClick: () -> Unit
+    onImportEventClick: () -> Unit,
+    onOpenRemoteMode: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newEventTitle by remember { mutableStateOf("") }
@@ -112,6 +113,13 @@ fun EventsHomeScreen(
             }
         }
 
+        OutlinedButton(
+            onClick = onOpenRemoteMode,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("📱 Работать как пульт управления (2-й телефон)")
+        }
+
         state.eventStatusMessage?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
@@ -173,7 +181,7 @@ fun EventsHomeScreen(
                             }
 
                             Text(
-                                "👥 Гостей: $presentCount/${event.guests.size} • Тосты: ${event.plan.scenario.toastFrequency.titleRu}" +
+                                "👥 Гостей: $presentCount/${event.guests.size} • Тосты: ${event.plan.scenario.toastSummaryRu()}" +
                                     if (event.plan.scenario.isAdult18Plus) " • 18+" else "",
                                 style = MaterialTheme.typography.bodySmall
                             )

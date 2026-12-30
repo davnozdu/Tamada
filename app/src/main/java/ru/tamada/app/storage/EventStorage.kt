@@ -153,6 +153,9 @@ class EventStorage(private val context: Context) {
             val s = p.scenario
             put("occasion", s.occasion.name)
             put("atmosphere", s.atmosphere.name)
+            put("enableToasts", s.enableToasts)
+            put("toastIntervalMinutes", s.toastIntervalMinutes)
+            put("randomToastInterval", s.randomToastInterval)
             put("toastFrequency", s.toastFrequency.name)
             put("isAdult18Plus", s.isAdult18Plus)
             put("allowSpicyJokes", s.allowSpicyJokes)
@@ -190,7 +193,10 @@ class EventStorage(private val context: Context) {
             ScenarioSettings(
                 occasion = enumOrDefault(sObj.optString("occasion"), PartyOccasion.OLD_FRIENDS),
                 atmosphere = enumOrDefault(sObj.optString("atmosphere"), PartyAtmosphere.JOYFUL),
-                toastFrequency = enumOrDefault(sObj.optString("toastFrequency"), ToastFrequency.MODERATE),
+                enableToasts = sObj.optBoolean("enableToasts", false),
+                toastIntervalMinutes = sObj.optInt("toastIntervalMinutes", 20).coerceIn(5, 60),
+                randomToastInterval = sObj.optBoolean("randomToastInterval", true),
+                toastFrequency = enumOrDefault(sObj.optString("toastFrequency"), ToastFrequency.NONE),
                 isAdult18Plus = sObj.optBoolean("isAdult18Plus", false),
                 allowSpicyJokes = sObj.optBoolean("allowSpicyJokes", false),
                 allowProfanity = sObj.optBoolean("allowProfanity", false),

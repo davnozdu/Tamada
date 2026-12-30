@@ -48,6 +48,7 @@ import ru.tamada.app.ui.screens.EventsHomeScreen
 import ru.tamada.app.ui.screens.GamesScreen
 import ru.tamada.app.ui.screens.GuestCheckInScreen
 import ru.tamada.app.ui.screens.LiveHostScreen
+import ru.tamada.app.ui.screens.RemoteControlScreen
 import ru.tamada.app.ui.screens.ScenarioScreen
 import ru.tamada.app.ui.screens.SetupScreen
 import ru.tamada.app.ui.theme.TamadaTheme
@@ -55,6 +56,7 @@ import ru.tamada.app.ui.theme.TamadaTheme
 private enum class RootDestination {
     HOME_EVENTS,
     APP_SETTINGS,
+    REMOTE_CONTROL,
     EVENT_DETAIL
 }
 
@@ -142,8 +144,28 @@ class MainActivity : ComponentActivity() {
                                     onDeleteEvent = vm::deleteEvent,
                                     onImportEventClick = {
                                         importEventLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    },
+                                    onOpenRemoteMode = { rootDest = RootDestination.REMOTE_CONTROL }
+                                )
+                            }
+                        }
+                    }
+
+                    RootDestination.REMOTE_CONTROL -> {
+                        Scaffold(
+                            topBar = {
+                                TopAppBar(
+                                    title = { Text("Пульт управления") },
+                                    navigationIcon = {
+                                        IconButton(onClick = { rootDest = RootDestination.HOME_EVENTS }) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                                        }
                                     }
                                 )
+                            }
+                        ) { innerPadding ->
+                            Box(modifier = Modifier.padding(innerPadding)) {
+                                RemoteControlScreen()
                             }
                         }
                     }
@@ -264,7 +286,6 @@ class MainActivity : ComponentActivity() {
                                         onExportEvent = vm::exportActiveEventJson,
                                         onSelectMode = vm::updatePartyMode,
                                         onChangeHours = vm::updateDurationHours,
-                                        onUpdateBottles = vm::updateDrinkBottles,
                                         onUpdateTableMenuText = vm::updateTableMenuText,
                                         onNextToGuests = { navigateToTab(TamadaTab.GUESTS.route) }
                                     )
@@ -322,7 +343,9 @@ class MainActivity : ComponentActivity() {
                                         onConfirmGuestFloor = vm::confirmGuestFloor,
                                         onFinishGuestFloor = vm::finishGuestFloorAndThank,
                                         onTriggerSfx = vm::triggerSoundEffect,
-                                        onToggleMusic = vm::toggleBackgroundMusic
+                                        onToggleMusic = vm::toggleBackgroundMusic,
+                                        onSetZoom = vm::setCameraZoom,
+                                        onFlipCamera = vm::flipCamera
                                     )
                                 }
                             }
