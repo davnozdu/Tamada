@@ -14,8 +14,15 @@ enum class LlmProviderType(
         requiresApiKey = false,
         supportsVision = false
     ),
+    CHATGPT_SUBSCRIPTION(
+        titleRu = "ChatGPT (Подписка)",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "",
+        requiresApiKey = false,
+        supportsVision = true
+    ),
     OPENAI_CHATGPT(
-        titleRu = "ChatGPT (OpenAI)",
+        titleRu = "OpenAI (API-ключ)",
         defaultBaseUrl = "https://api.openai.com/v1",
         defaultModel = "gpt-4o-mini",
         requiresApiKey = true,
@@ -52,9 +59,9 @@ enum class ReasoningEffort(val apiValue: String?, val titleRu: String) {
 }
 
 data class LlmConfig(
-    val provider: LlmProviderType = LlmProviderType.OPENAI_CHATGPT,
-    val baseUrl: String = LlmProviderType.OPENAI_CHATGPT.defaultBaseUrl,
-    val model: String = LlmProviderType.OPENAI_CHATGPT.defaultModel,
+    val provider: LlmProviderType = LlmProviderType.CHATGPT_SUBSCRIPTION,
+    val baseUrl: String = LlmProviderType.CHATGPT_SUBSCRIPTION.defaultBaseUrl,
+    val model: String = LlmProviderType.CHATGPT_SUBSCRIPTION.defaultModel,
     val apiKey: String = "",
     val reasoningEffort: ReasoningEffort = ReasoningEffort.NONE,
     val enableCloudVision: Boolean = true,

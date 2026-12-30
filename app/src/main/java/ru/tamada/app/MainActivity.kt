@@ -174,6 +174,8 @@ class MainActivity : ComponentActivity() {
                                     onSelectVisionInterval = vm::updateVisionIntervalSeconds,
                                     onFetchModels = vm::fetchAvailableModels,
                                     onTestLlm = vm::testLlmConnection,
+                                    onSignInChatGptSub = vm::signInWithChatGptSubscription,
+                                    onSignOutChatGptSub = vm::signOutChatGptSubscription,
                                     onUpdateTelegramToken = vm::updateTelegramBotToken,
                                     onVerifyTelegramBot = vm::verifyTelegramBot,
                                     onDiscoverTelegramGuests = vm::discoverTelegramGuests,

@@ -36,6 +36,7 @@ import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
 import ru.tamada.app.ipc.SkazIpcClient
+import ru.tamada.app.llm.ChatGptSubscriptionClient
 import ru.tamada.app.llm.LlmConfig
 import ru.tamada.app.llm.LlmConfigStore
 import ru.tamada.app.llm.LlmProviderType
@@ -87,6 +88,9 @@ data class TamadaUiState(
     val isFetchingModels: Boolean = false,
     val llmTestStatus: String? = null,
     val isTestingLlm: Boolean = false,
+    val chatGptSubSignedIn: Boolean = false,
+    val chatGptSubEmail: String? = null,
+    val isSigningInChatGpt: Boolean = false,
     val visionAiSummary: String? = null,
     val availableUpdate: ReleaseInfo? = null,
     val updateStatus: String? = null,
@@ -117,6 +121,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val rayaClient = RayaIpcClient(appContext)
     private val llmConfigStore = LlmConfigStore(appContext)
     private val openAiClient = OpenAiCompatibleClient()
+    private val chatGptSubClient = ChatGptSubscriptionClient(appContext)
     private val telegramConfigStore = TelegramConfigStore(appContext)
     private val telegramClient = TelegramBotClient()
     private val eventStorage = EventStorage(appContext)
@@ -141,6 +146,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             plan = activeEvent.plan,
             guests = activeEvent.guests,
             llmConfig = llmConfigStore.load(),
+            chatGptSubSignedIn = chatGptSubClient.isSignedIn(),
+            chatGptSubEmail = chatGptSubClient.accountEmail(),
             telegramConfig = telegramConfigStore.load()
         )
     }
@@ -166,6 +173,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private var partyTickerJob: Job? = null
     private var telegramOnboardingJob: Job? = null
+    private var chatGptSignInJob: Job? = null
     private var lastTelegramUpdateId: Long = 0L
     private var lastHostSpeechAtMs: Long = 0L
     private var lastToastAtMs: Long = 0L
@@ -439,6 +447,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
             val reply: String? = when (cfg.provider) {
                 LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, cfg.reasoningEffort)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
                 else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 160)) {
                     is LlmResult.Success -> res.text
                     is LlmResult.Error -> null
@@ -1003,14 +1015,82 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(llmConfig = updated) }
     }
 
+    fun signInWithChatGptSubscription() {
+        if (_uiState.value.isSigningInChatGpt) return
+        chatGptSignInJob?.cancel()
+        chatGptSignInJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSigningInChatGpt = true,
+                    llmTestStatus = "Открываем браузер для входа в подписку ChatGPT..."
+                )
+            }
+            val res = chatGptSubClient.signIn(
+                isCancelled = { !_uiState.value.isSigningInChatGpt },
+                openBrowser = { url ->
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appContext.startActivity(intent)
+                }
+            )
+            res.onSuccess { email ->
+                _uiState.update {
+                    it.copy(
+                        isSigningInChatGpt = false,
+                        chatGptSubSignedIn = true,
+                        chatGptSubEmail = email,
+                        llmTestStatus = "✅ Подписка ChatGPT подключена ($email)! Загружаем модели..."
+                    )
+                }
+                fetchAvailableModels()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSigningInChatGpt = false,
+                        llmTestStatus = "❌ Вход не завершён: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOutChatGptSubscription() {
+        viewModelScope.launch {
+            chatGptSubClient.signOut()
+            _uiState.update {
+                it.copy(
+                    chatGptSubSignedIn = false,
+                    chatGptSubEmail = null,
+                    availableModels = emptyList(),
+                    llmTestStatus = "Вы вышли из подписки ChatGPT"
+                )
+            }
+        }
+    }
+
     fun fetchAvailableModels() {
         if (_uiState.value.isFetchingModels) return
         val cfg = _uiState.value.llmConfig
         if (cfg.provider == LlmProviderType.RAYA_LOCAL) return
         viewModelScope.launch {
             _uiState.update { it.copy(isFetchingModels = true, llmTestStatus = "Загрузка списка моделей...") }
-            when (val res = openAiClient.fetchModels(cfg)) {
+            val res = if (cfg.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
+                chatGptSubClient.fetchModels()
+            } else {
+                openAiClient.fetchModels(cfg)
+            }
+            when (res) {
                 is ModelsFetchResult.Success -> {
+                    val autoSelected = if (cfg.model.isBlank() && res.models.isNotEmpty()) {
+                        res.models.first()
+                    } else {
+                        cfg.model
+                    }
+                    if (autoSelected != cfg.model) {
+                        val updated = cfg.copy(model = autoSelected)
+                        llmConfigStore.save(updated)
+                        _uiState.update { it.copy(llmConfig = updated) }
+                    }
                     _uiState.update {
                         it.copy(
                             isFetchingModels = false,
@@ -1054,20 +1134,34 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val cfg = _uiState.value.llmConfig
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingLlm = true, llmTestStatus = "Проверка связи...") }
-            val status = if (cfg.provider == LlmProviderType.RAYA_LOCAL) {
-                val reply = rayaClient.generateReply(
-                    systemPrompt = "Ты домашний Тамада.",
-                    userPrompt = "Ответь одной короткой фразой: проверка связи."
-                )
-                if (reply != null) "✅ Рая ответила: $reply" else "⚠️ Сервис Раи не подключён (будет локальный фоллбэк)"
-            } else {
-                when (val res = openAiClient.generate(
-                    config = cfg,
-                    systemPrompt = "Ты домашний Тамада. Ответь одним весёлым предложением.",
-                    userPrompt = "Проверка связи перед праздником!"
-                )) {
-                    is LlmResult.Success -> "✅ ${res.providerLabel}: ${res.text}"
-                    is LlmResult.Error -> "❌ Ошибка: ${res.message}"
+            val status = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> {
+                    val reply = rayaClient.generateReply(
+                        systemPrompt = "Ты домашний Тамада.",
+                        userPrompt = "Ответь одной короткой фразой: проверка связи."
+                    )
+                    if (reply != null) "✅ Рая ответила: $reply" else "⚠️ Сервис Раи не подключён (будет локальный фоллбэк)"
+                }
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> {
+                    when (val res = chatGptSubClient.generate(
+                        model = cfg.model,
+                        systemPrompt = "Ты домашний Тамада. Ответь одним весёлым предложением.",
+                        userPrompt = "Проверка связи перед праздником!",
+                        reasoningEffort = cfg.reasoningEffort
+                    )) {
+                        is LlmResult.Success -> "✅ ${res.providerLabel}: ${res.text}"
+                        is LlmResult.Error -> "❌ Ошибка: ${res.message}"
+                    }
+                }
+                else -> {
+                    when (val res = openAiClient.generate(
+                        config = cfg,
+                        systemPrompt = "Ты домашний Тамада. Ответь одним весёлым предложением.",
+                        userPrompt = "Проверка связи перед праздником!"
+                    )) {
+                        is LlmResult.Success -> "✅ ${res.providerLabel}: ${res.text}"
+                        is LlmResult.Error -> "❌ Ошибка: ${res.message}"
+                    }
                 }
             }
             _uiState.update { it.copy(isTestingLlm = false, llmTestStatus = status) }
@@ -1093,6 +1187,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val (sys, usr) = director.buildScenarioGenerationPrompt(state.plan, state.guests)
             val generated: String? = when (cfg.provider) {
                 LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                LlmProviderType.CHATGPT_SUBSCRIPTION -> {
+                    when (val res = chatGptSubClient.generate(cfg.model, sys, usr, cfg.reasoningEffort)) {
+                        is LlmResult.Success -> res.text
+                        is LlmResult.Error -> null
+                    }
+                }
                 else -> {
                     when (val res = openAiClient.generate(
                         config = cfg,
@@ -1323,20 +1423,32 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (cfg.provider == LlmProviderType.RAYA_LOCAL) return
+        if (cfg.provider == LlmProviderType.CHATGPT_SUBSCRIPTION && !chatGptSubClient.isSignedIn()) return
         if (cfg.provider.requiresApiKey && cfg.apiKey.isBlank()) return
 
         isAnalyzingVision = true
         viewModelScope.launch {
             try {
-                val res = openAiClient.generate(
-                    config = cfg.copy(reasoningEffort = ReasoningEffort.NONE),
-                    systemPrompt = "Ты глаза домашнего Тамады. Опиши кадр со стола за 1 короткое предложение на русском (макс 18 слов): сколько людей видно, их настроение (бодрые/устали/смотрят в телефон), не пустеет ли стол.",
-                    userPrompt = "Что сейчас происходит за столом?",
-                    imageBase64Jpeg = base64Jpeg,
-                    imageDetail = "low",
-                    maxTokens = 70,
-                    temperature = 0.3
-                )
+                val sys = "Ты глаза домашнего Тамады. Опиши кадр со стола за 1 короткое предложение на русском (макс 18 слов): сколько людей видно, их настроение (бодрые/устали/смотрят в телефон), не пустеет ли стол."
+                val res = if (cfg.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
+                    chatGptSubClient.generate(
+                        model = cfg.model,
+                        systemPrompt = sys,
+                        userPrompt = "Что сейчас происходит за столом?",
+                        reasoningEffort = ReasoningEffort.NONE,
+                        imageBase64Jpeg = base64Jpeg
+                    )
+                } else {
+                    openAiClient.generate(
+                        config = cfg.copy(reasoningEffort = ReasoningEffort.NONE),
+                        systemPrompt = sys,
+                        userPrompt = "Что сейчас происходит за столом?",
+                        imageBase64Jpeg = base64Jpeg,
+                        imageDetail = "low",
+                        maxTokens = 70,
+                        temperature = 0.3
+                    )
+                }
                 if (res is LlmResult.Success) {
                     _uiState.update { st ->
                         st.copy(
@@ -1489,16 +1601,27 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
-            when (val res = openAiClient.generate(
-                config = cfg,
-                systemPrompt = decision.llmSystemPrompt,
-                userPrompt = decision.llmUserPrompt,
-                imageBase64Jpeg = attachedImage,
-                imageDetail = "low"
-            )) {
+            val llmRes = if (cfg.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
+                chatGptSubClient.generate(
+                    model = cfg.model,
+                    systemPrompt = decision.llmSystemPrompt,
+                    userPrompt = decision.llmUserPrompt,
+                    reasoningEffort = cfg.reasoningEffort,
+                    imageBase64Jpeg = attachedImage
+                )
+            } else {
+                openAiClient.generate(
+                    config = cfg,
+                    systemPrompt = decision.llmSystemPrompt,
+                    userPrompt = decision.llmUserPrompt,
+                    imageBase64Jpeg = attachedImage,
+                    imageDetail = "low"
+                )
+            }
+            when (llmRes) {
                 is LlmResult.Success -> {
-                    line = res.text
-                    source = "${res.providerLabel} (${cfg.model.ifBlank { cfg.provider.defaultModel }})"
+                    line = llmRes.text
+                    source = "${llmRes.providerLabel} (${cfg.model.ifBlank { cfg.provider.defaultModel }})"
                 }
                 is LlmResult.Error -> {
                     // Graceful fallback to Raya local LLM if cloud fails / offline

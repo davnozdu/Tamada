@@ -55,6 +55,8 @@ fun AppSettingsScreen(
     onSelectVisionInterval: (Int) -> Unit,
     onFetchModels: () -> Unit,
     onTestLlm: () -> Unit,
+    onSignInChatGptSub: () -> Unit,
+    onSignOutChatGptSub: () -> Unit,
     onUpdateTelegramToken: (String) -> Unit,
     onVerifyTelegramBot: () -> Unit,
     onDiscoverTelegramGuests: () -> Unit,
@@ -90,7 +92,43 @@ fun AppSettingsScreen(
                     }
                 }
 
-                if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
+                if (state.llmConfig.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
+                    Text(
+                        if (state.chatGptSubSignedIn) {
+                            "🟢 Подписка ChatGPT подключена (${state.chatGptSubEmail ?: "аккаунт активен"})"
+                        } else {
+                            "Войдите через официальный «Sign in with ChatGPT» — токены берутся из вашей подписки, лимит управляется в chatgpt.com/settings/usage."
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSignInChatGptSub,
+                            enabled = !state.isSigningInChatGpt
+                        ) {
+                            Text(
+                                when {
+                                    state.isSigningInChatGpt -> "Ждём вход в браузере..."
+                                    state.chatGptSubSignedIn -> "🔄 Переподключить"
+                                    else -> "🔐 Войти через подписку ChatGPT"
+                                }
+                            )
+                        }
+                        if (state.chatGptSubSignedIn) {
+                            OutlinedButton(onClick = onSignOutChatGptSub) {
+                                Text("Выйти")
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = state.llmConfig.model,
+                        onValueChange = onUpdateLlmModel,
+                        label = { Text("Выбранная модель подписки") },
+                        placeholder = { Text("Нажмите «Загрузить модели» после входа") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
                     OutlinedTextField(
                         value = state.llmConfig.baseUrl,
                         onValueChange = onUpdateLlmBaseUrl,
@@ -113,7 +151,9 @@ fun AppSettingsScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
 
+                if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
                     if (state.availableModels.isNotEmpty()) {
                         Text("Доступные модели (нажмите для выбора):", style = MaterialTheme.typography.labelMedium)
                         FlowRow(
