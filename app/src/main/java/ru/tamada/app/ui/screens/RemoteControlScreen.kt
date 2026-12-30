@@ -1,5 +1,7 @@
 package ru.tamada.app.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,58 +37,89 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.tamada.app.remote.PairedBtDevice
 import ru.tamada.app.remote.RemoteHostStatus
+import ru.tamada.app.remote.TamadaBluetoothClient
 import ru.tamada.app.remote.TamadaRemoteClient
 
+private enum class RemoteTransport(val titleRu: String) {
+    BLUETOOTH("🔵 Bluetooth (рядом)"),
+    WIFI_IP("📶 Wi-Fi / Hotspot / IP")
+}
+
 /**
- * Second-phone Remote Control ("Пульт управления"):
- * Connects to the Host phone over home Wi-Fi, mobile Hotspot, or any reachable IP:port.
- * Lets a co-host discreetly trigger guest toasts ("Виктор хочет сказать тост!"),
- * zoom/flip the Host camera, launch games/gifts/dance/SFX, or instantly silence Tamada.
+ * Second-phone Remote Control ("Пульт ведущего"):
+ * Supports BOTH direct Bluetooth RFCOMM (zero Wi-Fi needed in the same room!)
+ * and Wi-Fi / Hotspot / LAN IP with automatic mDNS discovery.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RemoteControlScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val client = remember { TamadaRemoteClient(context) }
+    val wifiClient = remember { TamadaRemoteClient(context) }
+    val btClient = remember { TamadaBluetoothClient(context) }
 
+    var transport by remember { mutableStateOf(RemoteTransport.BLUETOOTH) }
     var hostAddress by remember { mutableStateOf("") }
+    var pairedDevices by remember { mutableStateOf<List<PairedBtDevice>>(emptyList()) }
+    var btConnectedName by remember { mutableStateOf<String?>(null) }
     var connectedStatus by remember { mutableStateOf<RemoteHostStatus?>(null) }
-    var feedback by remember { mutableStateOf("Ищем основной телефон (Хост) в Wi-Fi / Hotspot...") }
+    var feedback by remember { mutableStateOf("Нажмите «Автопоиск Хоста по Bluetooth» или выберите Wi-Fi/IP.") }
     var customGuestName by remember { mutableStateOf("") }
 
     DisposableEffect(Unit) {
-        client.startDiscovery { foundAddr ->
-            if (hostAddress.isBlank()) {
-                hostAddress = foundAddr
-                feedback = "🟢 Найден Хост: $foundAddr"
-            }
+        pairedDevices = btClient.listPairedDevices()
+        onDispose {
+            wifiClient.stopDiscovery()
+            btClient.disconnect()
         }
-        onDispose { client.stopDiscovery() }
+    }
+
+    LaunchedEffect(transport) {
+        if (transport == RemoteTransport.WIFI_IP) {
+            wifiClient.startDiscovery { foundAddr ->
+                if (hostAddress.isBlank()) {
+                    hostAddress = foundAddr
+                    feedback = "🟢 Найден Хост в Wi-Fi: $foundAddr"
+                }
+            }
+        } else {
+            wifiClient.stopDiscovery()
+            pairedDevices = btClient.listPairedDevices()
+        }
     }
 
     // Periodic status refresh while connected
-    LaunchedEffect(hostAddress) {
-        while (hostAddress.isNotBlank()) {
-            val res = client.fetchStatus(hostAddress)
-            res.onSuccess { st ->
-                connectedStatus = st
+    LaunchedEffect(transport, hostAddress, btConnectedName) {
+        while (true) {
+            if (transport == RemoteTransport.BLUETOOTH && btClient.isConnected()) {
+                btClient.fetchStatus().onSuccess { connectedStatus = it }
+            } else if (transport == RemoteTransport.WIFI_IP && hostAddress.isNotBlank()) {
+                wifiClient.fetchStatus(hostAddress).onSuccess { connectedStatus = it }
             }
             delay(4000L)
         }
     }
 
     fun send(action: String, guestName: String? = null, value: String? = null) {
-        if (hostAddress.isBlank()) {
-            feedback = "⚠️ Сначала укажите IP Хоста (виден на экране «Эфир» основного телефона)"
-            return
-        }
         scope.launch {
-            val res = client.sendCommand(hostAddress, action, guestName, value)
+            val res = if (transport == RemoteTransport.BLUETOOTH) {
+                if (!btClient.isConnected()) {
+                    Result.failure(IllegalStateException("Сначала подключитесь к Хосту по Bluetooth"))
+                } else {
+                    btClient.sendCommand(action, guestName, value)
+                }
+            } else {
+                if (hostAddress.isBlank()) {
+                    Result.failure(IllegalStateException("Укажите IP Хоста"))
+                } else {
+                    wifiClient.sendCommand(hostAddress, action, guestName, value)
+                }
+            }
             feedback = res.fold(
                 onSuccess = { "✅ $it" },
-                onFailure = { "❌ Нет связи с Хостом: ${it.message}" }
+                onFailure = { "❌ ${it.message}" }
             )
         }
     }
@@ -98,10 +132,17 @@ fun RemoteControlScreen() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("📱 Пульт ведущего", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Управляйте основным телефоном (Хостом) незаметно из-за стола. Работает в общем Wi-Fi, через точку доступа (Hotspot) или по прямому IP.",
-            style = MaterialTheme.typography.bodySmall
-        )
+
+        // Transport switcher: Bluetooth (default for same room!) vs Wi-Fi/Hotspot/IP
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RemoteTransport.entries.forEach { mode ->
+                FilterChip(
+                    selected = transport == mode,
+                    onClick = { transport = mode },
+                    label = { Text(mode.titleRu) }
+                )
+            }
+        }
 
         // Connection card
         Card(
@@ -109,40 +150,108 @@ fun RemoteControlScreen() {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = hostAddress,
-                    onValueChange = { hostAddress = it },
-                    label = { Text("IP:порт Хоста (напр. 192.168.1.42:8765)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                feedback = "Подключаемся к $hostAddress..."
-                                val res = client.fetchStatus(hostAddress)
-                                res.onSuccess {
-                                    connectedStatus = it
-                                    feedback = "🟢 Подключено к «${it.eventTitle}»"
-                                }.onFailure {
-                                    feedback = "❌ Не удалось подключиться: ${it.message}"
+                if (transport == RemoteTransport.BLUETOOTH) {
+                    Text(
+                        if (btConnectedName != null) {
+                            "🟢 Подключено по Bluetooth: $btConnectedName"
+                        } else {
+                            "Работает без Wi-Fi в одной комнате. Сопрягите 2 телефона 1 раз, запустите «Эфир» на Хосте и нажмите Автопоиск."
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    feedback = "🔵 Ищем Хост Тамады по Bluetooth..."
+                                    val res = btClient.autoFindAndConnect()
+                                    res.onSuccess { name ->
+                                        btConnectedName = name
+                                        feedback = "🟢 Подключено к Хосту: $name"
+                                        btClient.fetchStatus().onSuccess { connectedStatus = it }
+                                    }.onFailure { err ->
+                                        btConnectedName = null
+                                        feedback = "❌ ${err.message}"
+                                    }
                                 }
                             }
+                        ) {
+                            Text("🔍 Автопоиск Хоста")
                         }
-                    ) {
-                        Text("Подключиться")
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        ) {
+                            Text("⚙️ Bluetooth")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            feedback = "Ищем Хост по mDNS..."
-                            client.startDiscovery { addr ->
-                                hostAddress = addr
-                                feedback = "🟢 Найден Хост: $addr"
+
+                    if (pairedDevices.isNotEmpty()) {
+                        Text("Сопряжённые устройства:", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            pairedDevices.forEach { dev ->
+                                AssistChip(
+                                    onClick = {
+                                        scope.launch {
+                                            feedback = "Подключаемся к ${dev.name}..."
+                                            val res = btClient.connectByAddress(dev.address)
+                                            res.onSuccess { name ->
+                                                btConnectedName = name
+                                                feedback = "🟢 Подключено к $name"
+                                                btClient.fetchStatus().onSuccess { connectedStatus = it }
+                                            }.onFailure { err ->
+                                                btConnectedName = null
+                                                feedback = "❌ ${dev.name}: ${err.message}"
+                                            }
+                                        }
+                                    },
+                                    label = { Text("📱 ${dev.name}") }
+                                )
                             }
                         }
-                    ) {
-                        Text("🔍 Автопоиск")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = hostAddress,
+                        onValueChange = { hostAddress = it },
+                        label = { Text("IP:порт Хоста (напр. 192.168.1.42:8765)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    feedback = "Подключаемся к $hostAddress..."
+                                    val res = wifiClient.fetchStatus(hostAddress)
+                                    res.onSuccess {
+                                        connectedStatus = it
+                                        feedback = "🟢 Подключено к «${it.eventTitle}»"
+                                    }.onFailure {
+                                        feedback = "❌ Не удалось подключиться: ${it.message}"
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("Подключиться")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                feedback = "Ищем Хост по mDNS..."
+                                wifiClient.startDiscovery { addr ->
+                                    hostAddress = addr
+                                    feedback = "🟢 Найден Хост: $addr"
+                                }
+                            }
+                        ) {
+                            Text("🔍 Автопоиск")
+                        }
                     }
                 }
                 Text(feedback, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)

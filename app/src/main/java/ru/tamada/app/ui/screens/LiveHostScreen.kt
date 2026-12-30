@@ -1,5 +1,7 @@
 package ru.tamada.app.ui.screens
 
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -179,11 +181,30 @@ fun LiveHostScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
                 state.hostRemoteAddress?.let { addr ->
-                    Text(
-                        "📡 Пульт (2-й телефон): $addr",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+                    val btLabel = if (state.hostBluetoothActive) " • 🔵 Bluetooth готов" else ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "📡 Пульт: $addr$btLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val ctx = LocalContext.current
+                        AssistChip(
+                            onClick = {
+                                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { ctx.startActivity(intent) }
+                            },
+                            label = { Text("🔵 Подключить пульт") }
+                        )
+                    }
                 }
             }
         }
