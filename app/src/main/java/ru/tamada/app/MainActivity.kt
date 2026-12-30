@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
@@ -36,6 +37,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.ui.TamadaViewModel
+import ru.tamada.app.ui.screens.GamesScreen
 import ru.tamada.app.ui.screens.GuestCheckInScreen
 import ru.tamada.app.ui.screens.LiveHostScreen
 import ru.tamada.app.ui.screens.ScenarioScreen
@@ -46,6 +48,7 @@ private enum class TamadaTab(val route: String, val label: String, val icon: Ima
     SCENARIO("scenario", "Сценарий", Icons.Default.AutoAwesome),
     PLAN("setup", "План", Icons.Default.Settings),
     GUESTS("guests", "Гости", Icons.Default.Group),
+    GAMES("games", "Игры", Icons.Default.Casino),
     LIVE("live", "Эфир", Icons.Default.Videocam)
 }
 
@@ -154,6 +157,17 @@ class MainActivity : ComponentActivity() {
                                     vm.startParty()
                                     navigateToTab(TamadaTab.LIVE.route)
                                 }
+                            )
+                        }
+                        composable(TamadaTab.GAMES.route) {
+                            GamesScreen(
+                                state = state,
+                                onSelectCategory = vm::selectGameCategory,
+                                onNextCard = vm::nextGameCard,
+                                onSpeakCurrentCard = vm::speakActiveGameCard,
+                                onRevealAndSpeakAnswer = vm::revealAndSpeakGameAnswer,
+                                onGenerateAiRound = vm::generateAiGameRound,
+                                onStartDanceBreak = vm::startDanceBreak
                             )
                         }
                         composable(TamadaTab.LIVE.route) {

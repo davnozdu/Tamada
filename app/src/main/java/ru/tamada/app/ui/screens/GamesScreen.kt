@@ -1,0 +1,162 @@
+package ru.tamada.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import ru.tamada.app.domain.GameCategory
+import ru.tamada.app.ui.TamadaUiState
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GamesScreen(
+    state: TamadaUiState,
+    onSelectCategory: (GameCategory?) -> Unit,
+    onNextCard: () -> Unit,
+    onSpeakCurrentCard: () -> Unit,
+    onRevealAndSpeakAnswer: () -> Unit,
+    onGenerateAiRound: () -> Unit,
+    onStartDanceBreak: () -> Unit
+) {
+    val selectedCategory = state.selectedGameCategory
+    val card = state.activeGameCard
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Застольные игры и танцы", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Простые игры прямо за столом без реквизита и беготни. Тамада зачитывает задания и ответы голосом.",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        // Category chips
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = selectedCategory == null,
+                onClick = { onSelectCategory(null) },
+                label = { Text("🎲 Все") }
+            )
+            GameCategory.entries.forEach { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { onSelectCategory(cat) },
+                    label = { Text("${cat.emoji} ${cat.titleRu}") }
+                )
+            }
+        }
+
+        // Active Game Card
+        if (card != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "${card.category.emoji} ${card.category.titleRu}" +
+                            if (card.isAdult18Plus) " • 18+" else "",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        card.prompt,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    if (state.showGameAnswer && !card.answerOrHint.isNullOrBlank()) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                            )
+                        ) {
+                            Text(
+                                "💡 ${card.answerOrHint}",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onSpeakCurrentCard,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("🔊 Озвучить")
+                        }
+                        OutlinedButton(
+                            onClick = onNextCard,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("🎲 Следующий")
+                        }
+                    }
+
+                    if (!card.answerOrHint.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onRevealAndSpeakAnswer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("💡 Показать и озвучить ответ")
+                        }
+                    }
+                }
+            }
+        }
+
+        // AI endless round generator
+        OutlinedButton(
+            onClick = onGenerateAiRound,
+            enabled = !state.isGeneratingGameRound,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (state.isGeneratingGameRound) {
+                    "✨ Придумываем новый раунд..."
+                } else {
+                    "✨ Придумать свежий раунд через ИИ"
+                }
+            )
+        }
+
+        // Quick Dance Pause button (plays energetic music via Skaz + invites dance lovers)
+        Button(
+            onClick = onStartDanceBreak,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (state.isMusicPlaying) "💃 Объявить танцевальную паузу (музыка играет)"
+                else "💃 Включить танцы и музыку (Skaz)"
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+    }
+}

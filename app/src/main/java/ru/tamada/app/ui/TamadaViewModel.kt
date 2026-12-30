@@ -16,12 +16,15 @@ import kotlinx.coroutines.launch
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.DrinkInventoryItem
+import ru.tamada.app.domain.GameCard
+import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.HostFeedItem
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
+import ru.tamada.app.domain.PartyGamesCatalog
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
@@ -82,7 +85,11 @@ data class TamadaUiState(
     val isRunningBenchmark: Boolean = false,
     val isGeneratingScenario: Boolean = false,
     val floorState: FloorState = FloorState.Idle,
-    val isMusicPlaying: Boolean = false
+    val isMusicPlaying: Boolean = false,
+    val selectedGameCategory: GameCategory? = null,
+    val activeGameCard: GameCard? = PartyGamesCatalog.allCards.firstOrNull(),
+    val showGameAnswer: Boolean = false,
+    val isGeneratingGameRound: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -105,6 +112,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private var mediaRecorder: MediaRecorder? = null
     private var latestSnapshotBase64: String? = null
     private var isAnalyzingVision: Boolean = false
+    private val playedGameCardIds = mutableSetOf<String>()
 
     init {
         skazClient.connect()
@@ -297,6 +305,127 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             skazClient.playBackgroundMusic(moodQuery, 0.55f)
             _uiState.update { it.copy(isMusicPlaying = true) }
         }
+    }
+
+    fun selectGameCategory(category: GameCategory?) {
+        val allow18 = _uiState.value.plan.scenario.isAdult18Plus
+        val cards = PartyGamesCatalog.filtered(category, allow18)
+        val next = cards.firstOrNull { it.id !in playedGameCardIds } ?: cards.firstOrNull()
+        _uiState.update {
+            it.copy(
+                selectedGameCategory = category,
+                activeGameCard = next,
+                showGameAnswer = false
+            )
+        }
+    }
+
+    fun nextGameCard() {
+        val state = _uiState.value
+        state.activeGameCard?.let { playedGameCardIds.add(it.id) }
+        val allow18 = state.plan.scenario.isAdult18Plus
+        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18)
+        var unplayed = pool.filter { it.id !in playedGameCardIds }
+        if (unplayed.isEmpty()) {
+            playedGameCardIds.clear()
+            unplayed = pool
+        }
+        val next = unplayed.randomOrNull()
+        _uiState.update { it.copy(activeGameCard = next, showGameAnswer = false) }
+    }
+
+    fun speakActiveGameCard() {
+        val card = _uiState.value.activeGameCard ?: return
+        val voice = if (card.category == GameCategory.KIDS_RIDDLES) {
+            ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ
+        } else {
+            ru.tamada.ipc.IpcConstants.Voices.TAMADA
+        }
+        speakAndLog(
+            text = card.prompt,
+            voiceId = voice,
+            preSfxId = card.preSfxId,
+            postSfxId = null,
+            source = "Игра: ${card.category.titleRu}"
+        )
+    }
+
+    fun revealAndSpeakGameAnswer() {
+        val card = _uiState.value.activeGameCard ?: return
+        val answer = card.answerOrHint ?: return
+        _uiState.update { it.copy(showGameAnswer = true) }
+        speakAndLog(
+            text = answer,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+            source = "Ответ: ${card.category.titleRu}"
+        )
+    }
+
+    fun generateAiGameRound() {
+        if (_uiState.value.isGeneratingGameRound) return
+        val state = _uiState.value
+        val category = state.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        val cfg = state.llmConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingGameRound = true) }
+            val sc = state.plan.scenario
+            val sys = "Ты доброжелательный ведущий простых застольных игр без беготни и реквизита. " +
+                "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
+                "Верни строго 2 строки: первая — само задание/вопрос (1–2 предложения), вторая начинается с «Ответ: » (если нужен ответ)."
+            val usr = "Придумай один свежий короткий раунд для игры «${category.titleRu}». " +
+                "Повод: ${sc.occasion.titleRu}, атмосфера: ${sc.atmosphere.titleRu}."
+
+            val reply: String? = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 160)) {
+                    is LlmResult.Success -> res.text
+                    is LlmResult.Error -> null
+                }
+            }
+
+            if (reply != null) {
+                val parts = reply.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+                val promptLine = parts.firstOrNull() ?: reply
+                val answerLine = parts.drop(1).joinToString(" ").removePrefix("Ответ:").trim().ifBlank { null }
+                val aiCard = GameCard(
+                    id = "ai_${System.currentTimeMillis()}",
+                    category = category,
+                    prompt = promptLine,
+                    answerOrHint = answerLine,
+                    isAdult18Plus = sc.isAdult18Plus
+                )
+                _uiState.update {
+                    it.copy(
+                        isGeneratingGameRound = false,
+                        activeGameCard = aiCard,
+                        showGameAnswer = false
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(isGeneratingGameRound = false) }
+                nextGameCard()
+            }
+        }
+    }
+
+    fun startDanceBreak() {
+        val dancers = _uiState.value.guests.filter { it.likesDancing }.map { it.name }
+        val invite = if (dancers.isNotEmpty()) {
+            "Друзья, объявляю танцевальную паузу! ${dancers.joinToString(", ")} — ваш выход, а кто хочет передохнуть за столом, просто наслаждается музыкой!"
+        } else {
+            "Друзья, пора немного размяться! Включаю танцевальную музыку — танцуем по желанию, без принуждения!"
+        }
+        skazClient.playBackgroundMusic(ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY, 0.7f)
+        _uiState.update { it.copy(isMusicPlaying = true) }
+        speakAndLog(
+            text = invite,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+            postSfxId = null,
+            source = "Танцевальная пауза"
+        )
     }
 
     fun updateTableMenuText(text: String) {
