@@ -198,6 +198,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private var latestSnapshotBase64: String? = null
     private var isAnalyzingVision: Boolean = false
     private val playedGameCardIds = mutableSetOf<String>()
+    // Maps guest chatId -> target moderator chatId ("ALL" means all moderators) while awaiting private question text
+    private val pendingPrivateQuestionTarget = mutableMapOf<String, String>()
+    // Maps sender chatId -> "CHOOSE_GUEST" or recipient chatId for guest-to-guest private messages
+    private val pendingGuestDmTarget = mutableMapOf<String, String>()
 
     init {
         skazClient.connect()
@@ -464,7 +468,16 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isGeneratingGameRound = true) }
             val sc = state.plan.scenario
+            val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
+            val langInstruction = if (langs.size > 1) {
+                "Мультиязычная компания (${langs.joinToString(", ") { it.promptName }}): напиши задание коротко на всех этих языках! "
+            } else if (langs.first() != ru.tamada.app.domain.PartyLanguage.RU) {
+                "Пиши на языке ${langs.first().promptName}. "
+            } else {
+                ""
+            }
             val sys = "Ты доброжелательный ведущий простых застольных игр без беготни и реквизита. " +
+                langInstruction +
                 "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
                 "Верни строго 2 строки: первая — само задание/вопрос (1–2 предложения), вторая начинается с «Ответ: » (если нужен ответ)."
             val usr = "Придумай один свежий короткий раунд для игры «${category.titleRu}». " +
@@ -989,7 +1002,287 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
             return true
         }
+
+        // === Private question to Moderator(s) & Guest-to-Guest private messages ===
+        if (!upd.isGroup && txt == TelegramBotClient.BTN_CANCEL.lowercase()) {
+            pendingPrivateQuestionTarget.remove(upd.chatId)
+            pendingGuestDmTarget.remove(upd.chatId)
+            telegramClient.sendMessage(token, upd.chatId, "Отменено 👌", withPartyKeyboard = true)
+            return true
+        }
+
+        // Quick guest-to-guest reply: "/dm Имя текст"
+        if (!upd.isGroup && txt.startsWith("/dm ")) {
+            val rest = upd.text.orEmpty().removePrefix("/dm ").trim()
+            val targetName = rest.substringBefore(" ").trim()
+            val dmBody = rest.substringAfter(" ", "").trim()
+            val recipient = _uiState.value.guests.firstOrNull {
+                it.isPresent && it.telegramChatId != null && it.name.equals(targetName, ignoreCase = true)
+            }
+            if (recipient?.telegramChatId != null && dmBody.isNotBlank()) {
+                telegramClient.sendMessage(
+                    token,
+                    recipient.telegramChatId,
+                    "💌 Тайная записка от $name:\n\n«$dmBody»\n\n(Чтобы ответить, напишите: /dm $name ваш ответ)",
+                    withPartyKeyboard = true
+                )
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "✅ Записка доставлена ${recipient.name} (без свидетелей).",
+                    withPartyKeyboard = true
+                )
+            } else {
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "Формат: /dm Имя текст сообщения",
+                    withPartyKeyboard = true
+                )
+            }
+            return true
+        }
+
+        // Button "💌 Написать гостю" -> choose any present guest from the event list!
+        if (!upd.isGroup && (txt == TelegramBotClient.BTN_PRIVATE_GUEST.lowercase() || txt == "💌 написать гостю")) {
+            pendingPrivateQuestionTarget.remove(upd.chatId)
+            val others = _uiState.value.guests.filter {
+                it.isPresent && it.telegramChatId != null && it.telegramChatId != upd.chatId
+            }
+            if (others.isEmpty()) {
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "Пока никто из других гостей не подключился к боту.",
+                    withPartyKeyboard = true
+                )
+            } else {
+                pendingGuestDmTarget[upd.chatId] = "CHOOSE_GUEST"
+                val rows = buildList {
+                    others.chunked(2).forEach { pair ->
+                        add(pair.map { "👤 ${it.name}" })
+                    }
+                    add(listOf(TelegramBotClient.BTN_CANCEL))
+                }
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "💌 Кому из гостей написать тайно (без свидетелей)?",
+                    customKeyboardRows = rows
+                )
+            }
+            return true
+        }
+
+        // Handle Guest-to-Guest selection or message delivery
+        val pendingDm = pendingGuestDmTarget[upd.chatId]
+        if (!upd.isGroup && pendingDm != null && !upd.text.isNullOrBlank() && !txt.startsWith("/")) {
+            val rawMsg = upd.text.trim()
+            if (pendingDm == "CHOOSE_GUEST") {
+                val pickedName = rawMsg.removePrefix("👤").trim()
+                val recipient = _uiState.value.guests.firstOrNull {
+                    it.isPresent && it.telegramChatId != null && it.name.equals(pickedName, ignoreCase = true)
+                }
+                if (recipient?.telegramChatId != null) {
+                    pendingGuestDmTarget[upd.chatId] = recipient.telegramChatId
+                    val quickPrompts = listOf(
+                        listOf("💃 Потанцуем?", "🚬 Пойдём проветримся?"),
+                        listOf("🎁 Пора дарить подарок!", "🥂 Чокнемся?"),
+                        listOf(TelegramBotClient.BTN_CANCEL)
+                    )
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "💌 Выберите быстрое приглашение для ${recipient.name} или напишите свой текст:",
+                        customKeyboardRows = quickPrompts
+                    )
+                } else {
+                    pendingGuestDmTarget.remove(upd.chatId)
+                    telegramClient.sendMessage(token, upd.chatId, "Гость не найден.", withPartyKeyboard = true)
+                }
+                return true
+            } else {
+                val recipient = _uiState.value.guests.firstOrNull { it.telegramChatId == pendingDm }
+                pendingGuestDmTarget.remove(upd.chatId)
+                if (recipient?.telegramChatId != null) {
+                    telegramClient.sendMessage(
+                        token,
+                        recipient.telegramChatId,
+                        "💌 Тайная записка от $name:\n\n«$rawMsg»\n\n(Чтобы ответить, напишите: /dm $name ваш ответ)",
+                        withPartyKeyboard = true
+                    )
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "✅ Отправлено ${recipient.name} в тайне от остальных!",
+                        withPartyKeyboard = true
+                    )
+                } else {
+                    telegramClient.sendMessage(token, upd.chatId, "Не удалось найти получателя.", withPartyKeyboard = true)
+                }
+                return true
+            }
+        }
+
+        // Moderator replying privately to a guest: "/reply Имя текст"
+        if (!upd.isGroup && txt.startsWith("/reply ")) {
+            val rest = upd.text.orEmpty().removePrefix("/reply ").trim()
+            val targetName = rest.substringBefore(" ").trim()
+            val replyBody = rest.substringAfter(" ", "").trim()
+            val recipient = _uiState.value.guests.firstOrNull {
+                it.telegramChatId != null && it.name.equals(targetName, ignoreCase = true)
+            }
+            if (recipient?.telegramChatId != null && replyBody.isNotBlank()) {
+                telegramClient.sendMessage(
+                    token,
+                    recipient.telegramChatId,
+                    "👑 Личный ответ от модератора ($name):\n\n$replyBody",
+                    withPartyKeyboard = true
+                )
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "✅ Ответ доставлен в личку ${recipient.name}.",
+                    withPartyKeyboard = true
+                )
+            } else {
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "Формат ответа: /reply Имя текст сообщения",
+                    withPartyKeyboard = true
+                )
+            }
+            return true
+        }
+
+        if (!upd.isGroup && (txt == TelegramBotClient.BTN_PRIVATE_MOD.lowercase() || txt.startsWith("/mod"))) {
+            val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+            when {
+                mods.isEmpty() -> {
+                    // Fallback: deliver directly to the Host screen!
+                    pendingPrivateQuestionTarget[upd.chatId] = "HOST_SCREEN"
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "🔒 Напишите ваш частный вопрос (его увидит только организатор на экране Тамады):",
+                        customKeyboardRows = listOf(listOf(TelegramBotClient.BTN_CANCEL))
+                    )
+                }
+                mods.size == 1 -> {
+                    val m = mods.first()
+                    pendingPrivateQuestionTarget[upd.chatId] = m.telegramChatId!!
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "🔒 Напишите ваш частный вопрос для модератора (${m.name}) — никто за столом не увидит:",
+                        customKeyboardRows = listOf(listOf(TelegramBotClient.BTN_CANCEL))
+                    )
+                }
+                else -> {
+                    pendingPrivateQuestionTarget[upd.chatId] = "CHOOSE_MOD"
+                    val rows = buildList {
+                        mods.forEach { m -> add(listOf("👑 Спросить: ${m.name}")) }
+                        add(listOf(TelegramBotClient.BTN_ALL_MODS))
+                        add(listOf(TelegramBotClient.BTN_CANCEL))
+                    }
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "🔒 Кому из модераторов передать ваш частный вопрос?",
+                        customKeyboardRows = rows
+                    )
+                }
+            }
+            return true
+        }
+
+        // Handle moderator selection or the private question message itself
+        val pending = pendingPrivateQuestionTarget[upd.chatId]
+        if (!upd.isGroup && pending != null && !upd.text.isNullOrBlank() && !txt.startsWith("/")) {
+            val rawMessage = upd.text.trim()
+            if (pending == "CHOOSE_MOD") {
+                val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+                if (rawMessage == TelegramBotClient.BTN_ALL_MODS) {
+                    pendingPrivateQuestionTarget[upd.chatId] = "ALL"
+                    telegramClient.sendMessage(
+                        token,
+                        upd.chatId,
+                        "🔒 Напишите ваш вопрос — отправлю всем модераторам, кто быстрее ответит:",
+                        customKeyboardRows = listOf(listOf(TelegramBotClient.BTN_CANCEL))
+                    )
+                } else {
+                    val pickedName = rawMessage.removePrefix("👑 Спросить:").trim()
+                    val picked = mods.firstOrNull { it.name.equals(pickedName, ignoreCase = true) }
+                    if (picked?.telegramChatId != null) {
+                        pendingPrivateQuestionTarget[upd.chatId] = picked.telegramChatId
+                        telegramClient.sendMessage(
+                            token,
+                            upd.chatId,
+                            "🔒 Напишите ваш вопрос для ${picked.name}:",
+                            customKeyboardRows = listOf(listOf(TelegramBotClient.BTN_CANCEL))
+                        )
+                    } else {
+                        // User already typed the question directly -> send to all moderators
+                        deliverPrivateQuestionToModerators(token, name, upd.chatId, "ALL", rawMessage)
+                        pendingPrivateQuestionTarget.remove(upd.chatId)
+                    }
+                }
+                return true
+            } else {
+                deliverPrivateQuestionToModerators(token, name, upd.chatId, pending, rawMessage)
+                pendingPrivateQuestionTarget.remove(upd.chatId)
+                return true
+            }
+        }
         return false
+    }
+
+    private suspend fun deliverPrivateQuestionToModerators(
+        token: String,
+        guestName: String,
+        guestChatId: String,
+        target: String,
+        questionText: String
+    ) {
+        val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+        val recipients = when (target) {
+            "ALL" -> mods
+            "HOST_SCREEN" -> emptyList()
+            else -> mods.filter { it.telegramChatId == target }
+        }
+        val modAlert = "🔒 Частный вопрос от $guestName (в тайне от стола):\n\n«$questionText»\n\n" +
+            "Чтобы ответить в личку, напишите:\n/reply $guestName ваш ответ"
+
+        recipients.forEach { m ->
+            telegramClient.sendMessage(token, m.telegramChatId!!, modAlert, withPartyKeyboard = true)
+        }
+
+        val targetLabel = when {
+            recipients.isEmpty() -> "организатору на экран"
+            recipients.size == 1 -> recipients.first().name
+            else -> "всем модераторам (${recipients.joinToString(", ") { it.name }})"
+        }
+
+        telegramClient.sendMessage(
+            token,
+            guestChatId,
+            "✅ Ваш частный вопрос передан $targetLabel! Никто за столом этого не видел.",
+            withPartyKeyboard = true
+        )
+
+        val feedItem = HostFeedItem(
+            voiceId = "private",
+            preSfxId = null,
+            text = "🔒 ЛС модератору ($targetLabel) от $guestName: «$questionText»",
+            source = "Частный вопрос"
+        )
+        _uiState.update {
+            it.copy(
+                feed = listOf(feedItem) + it.feed.take(29),
+                telegramStatus = "🔒 Частный вопрос от $guestName -> $targetLabel"
+            )
+        }
     }
 
     private suspend fun handleTelegramOnboardingUpdate(
@@ -1235,6 +1528,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleGuestPresence(guestId: String) {
         _uiState.update { st ->
             st.copy(guests = st.guests.map { g -> if (g.id == guestId) g.copy(isPresent = !g.isPresent) else g })
+        }
+        persistActiveEvent()
+    }
+
+    fun toggleGuestModerator(guestId: String) {
+        _uiState.update { st ->
+            st.copy(guests = st.guests.map { g -> if (g.id == guestId) g.copy(isModerator = !g.isModerator) else g })
         }
         persistActiveEvent()
     }
@@ -1825,7 +2125,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 hostBluetoothActive = btOk
             )
         }
-        rayaClient.startListening()
+        val primaryLang = _uiState.value.plan.scenario.languages.firstOrNull()?.code ?: "ru"
+        rayaClient.startListening(ru.tamada.ipc.RayaListenConfig(language = primaryLang))
         ensureTelegramBotPollingIfConfigured()
         localAudioAnalyzer.start(
             scope = viewModelScope,

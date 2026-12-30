@@ -70,6 +70,7 @@ fun GuestCheckInScreen(
     onAddGuestFromDirectory: (Guest) -> Unit,
     onToggleGuestPresence: (String) -> Unit,
     onToggleGuestAlcohol: (String) -> Unit,
+    onToggleGuestModerator: (String) -> Unit,
     onStartLive: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
@@ -291,7 +292,10 @@ fun GuestCheckInScreen(
                                 !guest.drinksAlcohol -> "🧃 Без алкоголя"
                                 else -> "🥂 ${guest.preferredDrink}"
                             }
-                            val statusPrefix = if (guest.isPresent) "" else "[Нет сегодня] "
+                            val statusPrefix = buildString {
+                                if (!guest.isPresent) append("[Нет сегодня] ")
+                                if (guest.isModerator) append("👑 ")
+                            }
                             Text("$statusPrefix${guest.name} • $badge", style = MaterialTheme.typography.titleSmall)
                             val traits = buildList {
                                 add(guest.temperament.titleRu)
@@ -331,6 +335,11 @@ fun GuestCheckInScreen(
                                 selected = guest.drinksAlcohol,
                                 onClick = { onToggleGuestAlcohol(guest.id) },
                                 label = { Text(if (guest.drinksAlcohol) "🍷 Пьёт алко" else "🧃 Без алко") }
+                            )
+                            FilterChip(
+                                selected = guest.isModerator,
+                                onClick = { onToggleGuestModerator(guest.id) },
+                                label = { Text(if (guest.isModerator) "👑 Модератор ✓" else "👑 Модератор") }
                             )
                         }
                         if (guest.telegramChatId != null && guest.isPresent) {

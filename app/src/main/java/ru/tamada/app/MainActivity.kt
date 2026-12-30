@@ -315,6 +315,7 @@ class MainActivity : ComponentActivity() {
                                         onAddGuestFromDirectory = vm::addGuestFromDirectory,
                                         onToggleGuestPresence = vm::toggleGuestPresence,
                                         onToggleGuestAlcohol = vm::toggleGuestDrinksAlcohol,
+                                        onToggleGuestModerator = vm::toggleGuestModerator,
                                         onStartLive = {
                                             vm.startParty()
                                             navigateToTab(TamadaTab.LIVE.route)

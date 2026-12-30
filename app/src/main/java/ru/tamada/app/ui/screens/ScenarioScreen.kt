@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.CompanionInitiative
 import ru.tamada.app.domain.PartyAtmosphere
+import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.ScenarioSettings
@@ -83,6 +84,29 @@ fun ScenarioScreen(
                     selected = sc.occasion == occasion,
                     onClick = { onUpdateScenario(sc.copy(occasion = occasion)) },
                     label = { Text(occasion.titleRu) }
+                )
+            }
+        }
+
+        // 1b. Multilingual company selector (RU / EN / CS / DE / NL — multi-select!)
+        Text("🌍 Языки компании (можно выбрать несколько)", style = MaterialTheme.typography.titleMedium)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PartyLanguage.entries.forEach { lang ->
+                val selected = lang in sc.languages
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        val next = if (selected) {
+                            (sc.languages - lang).ifEmpty { listOf(lang) }
+                        } else {
+                            sc.languages + lang
+                        }
+                        onUpdateScenario(sc.copy(languages = next))
+                    },
+                    label = { Text(lang.label) }
                 )
             }
         }

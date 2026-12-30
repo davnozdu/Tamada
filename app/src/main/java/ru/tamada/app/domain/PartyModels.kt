@@ -41,6 +41,14 @@ enum class CompanionInitiative(
     PROACTIVE("Живой (раз в 2–3 мин)", 2, 20)
 }
 
+enum class PartyLanguage(val code: String, val label: String, val promptName: String) {
+    RU("ru", "🇷🇺 Русский", "Russian"),
+    EN("en", "🇬🇧 English", "English"),
+    CS("cs", "🇨🇿 Čeština", "Czech"),
+    DE("de", "🇩🇪 Deutsch", "German"),
+    NL("nl", "🇳🇱 Nederlands", "Dutch")
+}
+
 data class SoloProfile(
     val name: String = "",
     val age: String = "",
@@ -62,6 +70,7 @@ data class ScenarioSettings(
     val soloAskEmotionsAndNews: Boolean = true,
     val soloKeepConversation: Boolean = true,
     val soloSuggestGames: Boolean = true,
+    val languages: List<PartyLanguage> = listOf(PartyLanguage.RU),
     val isAdult18Plus: Boolean = false,
     val allowSpicyJokes: Boolean = false,
     val allowProfanity: Boolean = false,
@@ -139,6 +148,7 @@ data class Guest(
     val name: String,
     val isChild: Boolean = false,
     val isPresent: Boolean = true,
+    val isModerator: Boolean = false,
     val drinksAlcohol: Boolean = true,
     val preferredDrink: String = "Вино",
     val temperament: GuestTemperament = GuestTemperament.BALANCED,

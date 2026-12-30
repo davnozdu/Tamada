@@ -155,6 +155,7 @@ class PartyDirector {
             "строго соблюдая указанную атмосферу и ограничения 18+."
         val user = buildString {
             appendLine("Длительность: ${plan.durationMinutes / 60} ч.")
+            appendLine("Языки компании: ${sc.languages.joinToString(", ") { it.label }}")
             appendLine("Повод/компания: ${sc.occasion.titleRu}")
             appendLine("Атмосфера: ${sc.atmosphere.titleRu}")
             appendLine("Частота тостов: ${sc.toastSummaryRu()}")
@@ -285,6 +286,13 @@ class PartyDirector {
             }
             if (sc.scenarioScript.isNotBlank()) {
                 append("Сценарий вечера: ${sc.scenarioScript.take(400)}. ")
+            }
+            val langs = sc.languages.ifEmpty { listOf(PartyLanguage.RU) }
+            if (langs.size > 1) {
+                append("ВАЖНО — мультиязычная компания (${langs.joinToString(", ") { it.promptName }})! ")
+                append("Озвучивай каждый вопрос, игру или тост коротко по очереди на ВСЕХ этих языках (по 1–2 предложения на каждый язык), чтобы каждый гость всё понял. ")
+            } else if (langs.first() != PartyLanguage.RU) {
+                append("Отвечай на языке: ${langs.first().promptName}. ")
             }
             append("Говори коротко (2–3 живых предложения), обращайся по именам, не занудствуй.")
         }

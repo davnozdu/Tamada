@@ -11,6 +11,7 @@ import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyAtmosphere
+import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.PartyPlan
@@ -191,6 +192,7 @@ class EventStorage(private val context: Context) {
             put("soloAskEmotionsAndNews", s.soloAskEmotionsAndNews)
             put("soloKeepConversation", s.soloKeepConversation)
             put("soloSuggestGames", s.soloSuggestGames)
+            put("languages", JSONArray(s.languages.map { it.name }))
             put("isAdult18Plus", s.isAdult18Plus)
             put("allowSpicyJokes", s.allowSpicyJokes)
             put("allowProfanity", s.allowProfanity)
@@ -237,6 +239,13 @@ class EventStorage(private val context: Context) {
                 soloAskEmotionsAndNews = sObj.optBoolean("soloAskEmotionsAndNews", true),
                 soloKeepConversation = sObj.optBoolean("soloKeepConversation", true),
                 soloSuggestGames = sObj.optBoolean("soloSuggestGames", true),
+                languages = sObj.optJSONArray("languages")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            runCatching { PartyLanguage.valueOf(arr.getString(i)) }.getOrNull()?.let { add(it) }
+                        }
+                    }.ifEmpty { listOf(PartyLanguage.RU) }
+                } ?: listOf(PartyLanguage.RU),
                 isAdult18Plus = sObj.optBoolean("isAdult18Plus", false),
                 allowSpicyJokes = sObj.optBoolean("allowSpicyJokes", false),
                 allowProfanity = sObj.optBoolean("allowProfanity", false),
@@ -265,6 +274,7 @@ class EventStorage(private val context: Context) {
         put("name", g.name)
         put("isChild", g.isChild)
         put("isPresent", g.isPresent)
+        put("isModerator", g.isModerator)
         put("drinksAlcohol", g.drinksAlcohol)
         put("preferredDrink", g.preferredDrink)
         put("temperament", g.temperament.name)
@@ -286,6 +296,7 @@ class EventStorage(private val context: Context) {
         name = obj.optString("name", "Гость"),
         isChild = obj.optBoolean("isChild", false),
         isPresent = obj.optBoolean("isPresent", true),
+        isModerator = obj.optBoolean("isModerator", false),
         drinksAlcohol = obj.optBoolean("drinksAlcohol", true),
         preferredDrink = obj.optString("preferredDrink", "Вино"),
         temperament = enumOrDefault(obj.optString("temperament"), GuestTemperament.BALANCED),

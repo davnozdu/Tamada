@@ -217,7 +217,8 @@ class TelegramBotClient {
         botToken: String,
         chatId: String,
         text: String,
-        withPartyKeyboard: Boolean = false
+        withPartyKeyboard: Boolean = false,
+        customKeyboardRows: List<List<String>>? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val token = botToken.trim()
         if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Не задан токен бота"))
@@ -226,7 +227,9 @@ class TelegramBotClient {
             val body = JSONObject().apply {
                 put("chat_id", chatId.trim())
                 put("text", text)
-                if (withPartyKeyboard) {
+                if (customKeyboardRows != null) {
+                    put("reply_markup", buildCustomKeyboard(customKeyboardRows))
+                } else if (withPartyKeyboard) {
                     put("reply_markup", buildPartyReplyKeyboard())
                 }
             }
@@ -295,6 +298,22 @@ class TelegramBotClient {
                 put(JSONObject().put("text", BTN_TOAST))
                 put(JSONObject().put("text", BTN_GAME))
             })
+            put(JSONArray().apply {
+                put(JSONObject().put("text", BTN_PRIVATE_MOD))
+                put(JSONObject().put("text", BTN_PRIVATE_GUEST))
+            })
+        })
+    }
+
+    private fun buildCustomKeyboard(rows: List<List<String>>): JSONObject = JSONObject().apply {
+        put("resize_keyboard", true)
+        put("one_time_keyboard", true)
+        put("keyboard", JSONArray().apply {
+            rows.forEach { row ->
+                put(JSONArray().apply {
+                    row.forEach { label -> put(JSONObject().put("text", label)) }
+                })
+            }
         })
     }
 
@@ -303,6 +322,10 @@ class TelegramBotClient {
         const val BTN_COIN = "🪙 Монетка"
         const val BTN_TOAST = "🥂 Хочу сказать тост!"
         const val BTN_GAME = "🎭 Новая игра"
+        const val BTN_PRIVATE_MOD = "🔒 Вопрос модератору"
+        const val BTN_PRIVATE_GUEST = "💌 Написать гостю"
+        const val BTN_ALL_MODS = "👑 Всем модераторам (кто быстрее ответит)"
+        const val BTN_CANCEL = "❌ Отмена"
     }
 
     private fun getRequest(urlStr: String): String {
