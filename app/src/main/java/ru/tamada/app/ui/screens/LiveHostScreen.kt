@@ -104,7 +104,8 @@ fun LiveHostScreen(
     onRejectMusic: (Int) -> Unit,
     onCycleDanceLimit: () -> Unit,
     onToggleAutoVideo: (Boolean) -> Unit,
-    onToastVideoSaved: (String) -> Unit
+    onToastVideoSaved: (String) -> Unit,
+    onStartChildPoem: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -428,6 +429,14 @@ fun LiveHostScreen(
                                 onClick = { onToggleAutoVideo(!state.autoRecordToastVideo) },
                                 label = { Text("🎥 Видео тостов (${state.recordedToastVideosCount})") }
                             )
+                            val hasKids = state.plan.mode == ru.tamada.app.domain.PartyMode.KIDS_PARTY ||
+                                state.guests.any { it.isChild && it.isPresent }
+                            if (hasKids) {
+                                AssistChip(
+                                    onClick = onStartChildPoem,
+                                    label = { Text("🎅 Стих Деду Морозу (под присмотром)") }
+                                )
+                            }
                             AssistChip(
                                 onClick = onCapturePhotoNow,
                                 label = { Text("📷 Снять кадр") }

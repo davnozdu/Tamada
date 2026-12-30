@@ -370,42 +370,83 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun confirmGuestFloor(guestName: String) {
+    fun startChildPoemRecording() {
+        val kids = _uiState.value.guests.filter { it.isChild && it.isPresent }
+        if (kids.size == 1) {
+            confirmGuestFloor(kids.first().name, isChildPoem = true)
+        } else {
+            // Multiple kids or no child named yet -> let adult moderator pick who recites!
+            _uiState.update {
+                it.copy(
+                    floorState = FloorState.AskingOpenFloor,
+                    extrasStatus = "🎅 Взрослый модератор: выберите ребёнка, кто сейчас читает стих Деду Морозу"
+                )
+            }
+            speakAndLog(
+                text = "Ого-го! Кто из ребят хочет прочитать стишок Дедушке Морозу? Выходите смелее!",
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME,
+                postSfxId = null,
+                source = "Стих Деду Морозу"
+            )
+        }
+    }
+
+    fun confirmGuestFloor(guestName: String, isChildPoem: Boolean = false) {
         skazClient.stop()
         if (_uiState.value.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.10f)
         }
-        val autoRec = _uiState.value.autoRecordToastVideo
+        val state = _uiState.value
+        val matchedGuest = state.guests.firstOrNull { it.name.equals(guestName, ignoreCase = true) }
+        val isChild = isChildPoem || matchedGuest?.isChild == true || state.plan.mode == PartyMode.KIDS_PARTY
+        val autoRec = state.autoRecordToastVideo
         _uiState.update {
             it.copy(
                 floorState = FloorState.GuestSpeaking(guestName),
-                cameraZoomRatio = 2f, // Auto-focus / optical zoom 2x on the toast speaker!
+                cameraZoomRatio = 2f, // Auto-focus / optical zoom 2x on the speaker!
                 isRecordingToastVideo = autoRec,
-                extrasStatus = if (autoRec) "🎥 Авто-запись видео тоста ($guestName) + зум 2x" else it.extrasStatus
+                extrasStatus = if (autoRec) {
+                    if (isChild) "🎅 Запись стишка ($guestName) под присмотром взрослого + зум 2x"
+                    else "🎥 Авто-запись видео тоста ($guestName) + зум 2x"
+                } else it.extrasStatus
             )
         }
         speakAndLog(
-            text = "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю.",
-            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = null,
+            text = if (isChild) {
+                "Ой, молодец, $guestName! Дедушка Мороз внимательно слушает твой стишок — начинай!"
+            } else {
+                "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю."
+            },
+            voiceId = if (isChild) ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ else ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = if (isChild) ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME else null,
             postSfxId = null,
-            source = "Слово гостю"
+            source = if (isChild) "Стих Деду Морозу" else "Слово гостю"
         )
     }
 
     fun finishGuestFloorAndThank() {
         val speaking = _uiState.value.floorState as? FloorState.GuestSpeaking ?: return
         val name = speaking.guestName
-        // Instant festive accompaniment via Skaz free sound library: clinking glasses + applause/laughter!
-        skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
-        skazClient.playSfxByQuery("clinking wine glasses cheers applause laughter", 0.9f)
-        if (_uiState.value.isMusicPlaying) {
+        val stateNow = _uiState.value
+        val matchedGuest = stateNow.guests.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        val isChild = matchedGuest?.isChild == true || stateNow.plan.mode == PartyMode.KIDS_PARTY
+
+        if (isChild) {
+            skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME, 0.95f)
+            skazClient.playSfxByQuery("happy kids applause magic chime celebration", 0.9f)
+        } else {
+            // Instant festive accompaniment via Skaz free sound library: clinking glasses + applause/laughter!
+            skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
+            skazClient.playSfxByQuery("clinking wine glasses cheers applause laughter", 0.9f)
+        }
+        if (stateNow.isMusicPlaying) {
             skazClient.setBackgroundMusicVolume(0.55f)
         }
         _uiState.update { state ->
             state.copy(
                 floorState = FloorState.Idle,
-                isRecordingToastVideo = false, // Stop & save toast video automatically!
+                isRecordingToastVideo = false, // Stop & save video automatically!
                 cameraZoomRatio = 1f,          // Return smoothly to wide table view!
                 guests = state.guests.map { g ->
                     if (g.name.equals(name, ignoreCase = true)) g.copy(toastsCount = g.toastsCount + 1) else g
@@ -413,11 +454,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         speakAndLog(
-            text = "Спасибо огромное, $name! Замечательные слова — чокаемся и аплодируем!",
-            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            text = if (isChild) {
+                "Браво, $name! Какой чудесный стишок! Дедушка Мороз в восторге — держи заслуженные аплодисменты!"
+            } else {
+                "Спасибо огромное, $name! Замечательные слова — чокаемся и аплодируем!"
+            },
+            voiceId = if (isChild) ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ else ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
-            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
-            source = "Благодарность + SFX"
+            postSfxId = if (isChild) ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME else ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
+            source = if (isChild) "Браво от Деда Мороза" else "Благодарность + SFX"
         )
     }
 

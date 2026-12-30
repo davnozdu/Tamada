@@ -374,7 +374,7 @@ class MainActivity : ComponentActivity() {
                                         onStopParty = vm::stopParty,
                                         onInterruptHost = vm::interruptHostNow,
                                         onAskOpenFloor = vm::askOpenFloor,
-                                        onConfirmGuestFloor = vm::confirmGuestFloor,
+                                        onConfirmGuestFloor = { guestName -> vm.confirmGuestFloor(guestName) },
                                         onFinishGuestFloor = vm::finishGuestFloorAndThank,
                                         onTriggerSfx = vm::triggerSoundEffect,
                                         onToggleMusic = vm::toggleBackgroundMusic,
@@ -394,7 +394,8 @@ class MainActivity : ComponentActivity() {
                                         onRejectMusic = vm::rejectMusicRequest,
                                         onCycleDanceLimit = vm::cycleDanceLimitMinutes,
                                         onToggleAutoVideo = vm::setAutoRecordToastVideo,
-                                        onToastVideoSaved = vm::onToastVideoSaved
+                                        onToastVideoSaved = vm::onToastVideoSaved,
+                                        onStartChildPoem = vm::startChildPoemRecording
                                     )
                                 }
                             }
