@@ -612,8 +612,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         "\nСтрогое правило: используй только общеизвестные 100% проверенные факты из науки, истории, географии и кино; не выдумывай несуществующих фактов."
                     }
 
+                    val movieHint = if (category == GameCategory.GUESS_MOVIE && langs.size > 1) {
+                        " Для «Угадай фильм» в ответе обязательно указывай название фильма на всех языках компании + оригинальное название (например: Крепкий орешек / Die Hard)."
+                    } else ""
+
                     val sys = "Ты генератор карточек для голосовых застольных игр. $langNote" +
-                        "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}. " +
+                        "Формат 18+: ${if (sc.isAdult18Plus) "ДА" else "НЕТ"}.$movieHint " +
                         "Верни строго $chunkSize разных строк. Каждая строка формата: ВОПРОС | ОТВЕТ (если ответ не нужен, просто ВОПРОС; для фактовых игр укажи источник в скобках). Без нумерации."
                     val usr = "Придумай $chunkSize свежих, простых и увлекательных раундов для игры «${category.titleRu}» " +
                         "(повод: ${sc.occasion.titleRu}).$avoidHint$factsBlock"
@@ -978,7 +982,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val sys = "Ты доброжелательный, весёлый голосовой ведущий игры «${card.category.titleRu}». " +
-                "Оцени устный ответ игрока: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ. $langReplyInstruction"
+                "Оцени устный ответ игрока: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ. " +
+                "ВАЖНО: названия фильмов, книг и понятий в разных языках переводятся по-разному (например, «Крепкий орешек» = «Die Hard» = «Smrtonosná past») — засчитывай правильный ответ на ЛЮБОМ языке или в оригинале! " +
+                "Также засчитывай интернациональные ответы «Fake» / «Not Fake». $langReplyInstruction"
             val usr = "Задание было: ${card.prompt}\n" +
                 "Эталонный ответ/подсказка: ${card.answerOrHint ?: "творческий ответ без жёсткого эталона"}\n" +
                 "Игрок ответил голосом (${spokenLang?.code?.uppercase() ?: "AUTO"}): «$spokenText»."
@@ -1007,24 +1013,29 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun evaluateMultilingualOfflineAnswer(spokenText: String, card: GameCard): String {
-        val lowSpoken = spokenText.lowercase()
+        val lowSpoken = spokenText.lowercase().trim()
         val ans = card.answerOrHint.orEmpty()
         val lowAns = ans.lowercase()
 
+        // Check "not fake" / "не фейк" BEFORE "fake" / "фейк"!
+        val explicitNotFake = listOf("not fake", "не фейк", "geen fake", "kein fake", "není fake")
+            .any { lowSpoken.contains(it) }
         val trueWords = listOf("да", "правда", "верю", "верно", "ja", "waar", "klopt", "yes", "true", "ano", "stimmt", "richtig")
         val falseWords = listOf("нет", "ложь", "фейк", "не верю", "nee", "niet waar", "onwaar", "no", "false", "fake", "nein", "falsch", "ne")
 
-        val spokeTrue = trueWords.any { lowSpoken.contains(it) }
-        val spokeFalse = falseWords.any { lowSpoken.contains(it) }
-        val ansTrue = listOf("правда", "waar", "true", "верно").any { lowAns.contains(it) } &&
-            !listOf("фейк", "ложь", "niet waar", "onwaar", "false").any { lowAns.contains(it) }
-        val ansFalse = listOf("фейк", "ложь", "niet waar", "onwaar", "false").any { lowAns.contains(it) }
+        val spokeTrue = explicitNotFake || trueWords.any { lowSpoken.contains(it) }
+        val spokeFalse = !explicitNotFake && falseWords.any { lowSpoken.contains(it) }
+        val ansFalse = listOf("фейк", "ложь", "niet waar", "onwaar", "false", "fake")
+            .any { lowAns.contains(it) } &&
+            !listOf("не фейк", "not fake").any { lowAns.contains(it) }
+        val ansTrue = !ansFalse && listOf("правда", "waar", "true", "верно", "not fake", "не фейк")
+            .any { lowAns.contains(it) }
 
         return when {
             (spokeTrue && ansTrue) || (spokeFalse && ansFalse) ->
                 "🎉 В точку! / Correct! / Precies! «$spokenText» — $ans"
             (spokeTrue && ansFalse) || (spokeFalse && ansTrue) ->
-                "😄 Почти! / Bijna! «$spokenText» — $ans"
+                "😄 Почти! / Almost! / Bijna! «$spokenText» — $ans"
             ans.isNotBlank() ->
                 "Принято («$spokenText»)! $ans"
             else ->

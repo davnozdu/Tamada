@@ -226,6 +226,23 @@ fun GamesScreen(
                         }
                     }
 
+                    if (card.category == GameCategory.TRUTH_OR_FAKE) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onSpokenGameAnswer("Not Fake", null) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("✅ Not Fake")
+                            }
+                            OutlinedButton(
+                                onClick = { onSpokenGameAnswer("Fake", null) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("❌ Fake")
+                            }
+                        }
+                    }
+
                     val activeLangs = state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
                     if (activeLangs.size == 1) {
                         val lang = activeLangs.first()
