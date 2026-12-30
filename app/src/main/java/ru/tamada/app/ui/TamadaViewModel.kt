@@ -26,6 +26,11 @@ import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
 import ru.tamada.app.ipc.SkazIpcClient
+import ru.tamada.app.llm.LlmConfig
+import ru.tamada.app.llm.LlmConfigStore
+import ru.tamada.app.llm.LlmProviderType
+import ru.tamada.app.llm.LlmResult
+import ru.tamada.app.llm.OpenAiCompatibleClient
 import java.io.File
 
 data class TamadaUiState(
@@ -42,7 +47,10 @@ data class TamadaUiState(
     val isSpeaking: Boolean = false,
     val isRecordingSample: Boolean = false,
     val recordingSecondsLeft: Int = 0,
-    val dimScreenForTripod: Boolean = false
+    val dimScreenForTripod: Boolean = false,
+    val llmConfig: LlmConfig = LlmConfig(),
+    val llmTestStatus: String? = null,
+    val isTestingLlm: Boolean = false
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,9 +58,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val appContext = application.applicationContext
     private val skazClient = SkazIpcClient(appContext)
     private val rayaClient = RayaIpcClient(appContext)
+    private val llmConfigStore = LlmConfigStore(appContext)
+    private val openAiClient = OpenAiCompatibleClient()
     private val director = PartyDirector()
 
-    private val _uiState = MutableStateFlow(TamadaUiState())
+    private val _uiState = MutableStateFlow(TamadaUiState(llmConfig = llmConfigStore.load()))
     val uiState: StateFlow<TamadaUiState> = _uiState.asStateFlow()
 
     private var partyTickerJob: Job? = null
@@ -121,6 +131,60 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun reconnectIpc() {
         skazClient.connect()
         rayaClient.connect()
+    }
+
+    fun selectLlmProvider(provider: LlmProviderType) {
+        val current = _uiState.value.llmConfig
+        val updated = current.copy(
+            provider = provider,
+            baseUrl = provider.defaultBaseUrl,
+            model = provider.defaultModel
+        )
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated, llmTestStatus = null) }
+    }
+
+    fun updateLlmBaseUrl(url: String) {
+        val updated = _uiState.value.llmConfig.copy(baseUrl = url)
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun updateLlmModel(model: String) {
+        val updated = _uiState.value.llmConfig.copy(model = model)
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun updateLlmApiKey(apiKey: String) {
+        val updated = _uiState.value.llmConfig.copy(apiKey = apiKey)
+        llmConfigStore.save(updated)
+        _uiState.update { it.copy(llmConfig = updated) }
+    }
+
+    fun testLlmConnection() {
+        if (_uiState.value.isTestingLlm) return
+        val cfg = _uiState.value.llmConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingLlm = true, llmTestStatus = "Проверка связи...") }
+            val status = if (cfg.provider == LlmProviderType.RAYA_LOCAL) {
+                val reply = rayaClient.generateReply(
+                    systemPrompt = "Ты домашний Тамада.",
+                    userPrompt = "Ответь одной короткой фразой: проверка связи."
+                )
+                if (reply != null) "✅ Рая ответила: $reply" else "⚠️ Сервис Раи не подключён (будет локальный фоллбэк)"
+            } else {
+                when (val res = openAiClient.generate(
+                    config = cfg,
+                    systemPrompt = "Ты домашний Тамада. Ответь одним весёлым предложением.",
+                    userPrompt = "Проверка связи перед праздником!"
+                )) {
+                    is LlmResult.Success -> "✅ ${res.providerLabel}: ${res.text}"
+                    is LlmResult.Error -> "❌ Ошибка: ${res.message}"
+                }
+            }
+            _uiState.update { it.copy(isTestingLlm = false, llmTestStatus = status) }
+        }
     }
 
     fun updatePartyMode(mode: PartyMode) {
@@ -358,12 +422,44 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun executeDecision(decision: PartyDirector.DirectorDecision) {
-        val llmReply = rayaClient.generateReply(
-            systemPrompt = decision.llmSystemPrompt,
-            userPrompt = decision.llmUserPrompt
-        )
-        val line = llmReply ?: decision.fallbackLine
-        val source = if (llmReply != null) "Raya LLM" else "Локальный сценарий"
+        val cfg = _uiState.value.llmConfig
+        var line: String? = null
+        var source = "Локальный сценарий"
+
+        if (cfg.provider != LlmProviderType.RAYA_LOCAL) {
+            when (val res = openAiClient.generate(
+                config = cfg,
+                systemPrompt = decision.llmSystemPrompt,
+                userPrompt = decision.llmUserPrompt
+            )) {
+                is LlmResult.Success -> {
+                    line = res.text
+                    source = "${res.providerLabel} (${cfg.model.ifBlank { cfg.provider.defaultModel }})"
+                }
+                is LlmResult.Error -> {
+                    // Graceful fallback to Raya local LLM if cloud fails / offline
+                    val rayaFallback = rayaClient.generateReply(
+                        systemPrompt = decision.llmSystemPrompt,
+                        userPrompt = decision.llmUserPrompt
+                    )
+                    if (rayaFallback != null) {
+                        line = rayaFallback
+                        source = "Raya LLM (фоллбэк)"
+                    }
+                }
+            }
+        } else {
+            val rayaReply = rayaClient.generateReply(
+                systemPrompt = decision.llmSystemPrompt,
+                userPrompt = decision.llmUserPrompt
+            )
+            if (rayaReply != null) {
+                line = rayaReply
+                source = "Raya LLM"
+            }
+        }
+
+        val finalLine = line ?: decision.fallbackLine
 
         if (decision.actionType == PartyDirector.ActionType.TOAST) {
             lastToastAtMs = System.currentTimeMillis()
@@ -385,7 +481,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         speakAndLog(
-            text = line,
+            text = finalLine,
             voiceId = decision.voiceId,
             preSfxId = decision.preSfxId,
             postSfxId = decision.postSfxId,

@@ -74,6 +74,11 @@ class MainActivity : ComponentActivity() {
                                 onChangeHours = vm::updateDurationHours,
                                 onUpdateBottles = vm::updateDrinkBottles,
                                 onReconnectIpc = vm::reconnectIpc,
+                                onSelectLlmProvider = vm::selectLlmProvider,
+                                onUpdateLlmBaseUrl = vm::updateLlmBaseUrl,
+                                onUpdateLlmModel = vm::updateLlmModel,
+                                onUpdateLlmApiKey = vm::updateLlmApiKey,
+                                onTestLlm = vm::testLlmConnection,
                                 onNextToGuests = { navController.navigate("guests") }
                             )
                         }

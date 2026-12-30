@@ -2,6 +2,8 @@ package ru.tamada.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,17 +24,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.ipc.IpcConnectionState
+import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.ui.TamadaUiState
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupScreen(
     state: TamadaUiState,
@@ -40,6 +46,11 @@ fun SetupScreen(
     onChangeHours: (Int) -> Unit,
     onUpdateBottles: (String, Int) -> Unit,
     onReconnectIpc: () -> Unit,
+    onSelectLlmProvider: (LlmProviderType) -> Unit,
+    onUpdateLlmBaseUrl: (String) -> Unit,
+    onUpdateLlmModel: (String) -> Unit,
+    onUpdateLlmApiKey: (String) -> Unit,
+    onTestLlm: () -> Unit,
     onNextToGuests: () -> Unit
 ) {
     Column(
@@ -69,6 +80,70 @@ fun SetupScreen(
                 }
                 IpcStatusRow("Skaz (Голос + Звуки)", state.skazState)
                 IpcStatusRow("Рая (Уши + STT + LLM)", state.rayaState)
+            }
+        }
+
+        // LLM Provider card (ChatGPT / DeepSeek / Gemini / Custom OpenAI / Local Raya)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Мозг конференсье (тосты и игры)", style = MaterialTheme.typography.titleMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LlmProviderType.entries.forEach { provider ->
+                        FilterChip(
+                            selected = state.llmConfig.provider == provider,
+                            onClick = { onSelectLlmProvider(provider) },
+                            label = { Text(provider.titleRu) }
+                        )
+                    }
+                }
+
+                if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
+                    OutlinedTextField(
+                        value = state.llmConfig.baseUrl,
+                        onValueChange = onUpdateLlmBaseUrl,
+                        label = { Text("OpenAI-совместимый Base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.llmConfig.model,
+                        onValueChange = onUpdateLlmModel,
+                        label = { Text("Модель (напр. gpt-4o-mini / deepseek-chat / gemini-2.5-flash)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.llmConfig.apiKey,
+                        onValueChange = onUpdateLlmApiKey,
+                        label = { Text("API-ключ") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onTestLlm,
+                        enabled = !state.isTestingLlm
+                    ) {
+                        Text(if (state.isTestingLlm) "Проверяем..." else "Проверить связь")
+                    }
+                }
+
+                state.llmTestStatus?.let { statusText ->
+                    Text(statusText, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
 
