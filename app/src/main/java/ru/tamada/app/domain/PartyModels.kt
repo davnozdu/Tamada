@@ -8,6 +8,40 @@ enum class PartyMode(val titleRu: String) {
     KIDS("Детский праздник")
 }
 
+enum class PartyOccasion(val titleRu: String) {
+    FAMILY_COZY("Спокойный семейный вечер"),
+    OLD_FRIENDS("Встреча старых друзей"),
+    NEW_GUESTS("Новые / малознакомые гости"),
+    BACHELOR_WILD("Холостяцкая / шумная вечеринка"),
+    KIDS_PARTY("Детский праздник")
+}
+
+enum class PartyAtmosphere(val titleRu: String) {
+    CALM("Спокойная и душевная"),
+    JOYFUL("Радостная и весёлая"),
+    ENERGETIC("Драйв, игры и танцы")
+}
+
+enum class ToastFrequency(val titleRu: String, val intervalMinutes: Int) {
+    NONE("Без тостов", 0),
+    RARE("Редко (раз в 30 мин)", 30),
+    MODERATE("Умеренно (раз в 18 мин)", 18),
+    FREQUENT("Часто (раз в 10 мин)", 10)
+}
+
+data class ScenarioSettings(
+    val occasion: PartyOccasion = PartyOccasion.OLD_FRIENDS,
+    val atmosphere: PartyAtmosphere = PartyAtmosphere.JOYFUL,
+    val toastFrequency: ToastFrequency = ToastFrequency.MODERATE,
+    val isAdult18Plus: Boolean = false,
+    val allowSpicyJokes: Boolean = false,
+    val allowProfanity: Boolean = false,
+    val allowMusicAndDance: Boolean = true,
+    val hasGifts: Boolean = true,
+    val customDescription: String = "",
+    val scenarioScript: String = ""
+)
+
 enum class PartyPhase(val titleRu: String) {
     WARMUP("Разогрев и знакомство"),
     MAIN_FEAST("Основное застолье"),
@@ -49,7 +83,9 @@ data class PartyPlan(
         DrinkInventoryItem(name = "Пиво", totalBottles = 3, servingsPerBottle = 2),
         DrinkInventoryItem(name = "Водка", totalBottles = 3, servingsPerBottle = 10)
     ),
-    val pacingMode: PacingMode = PacingMode.NORMAL
+    val tableMenuText: String = "",
+    val pacingMode: PacingMode = PacingMode.NORMAL,
+    val scenario: ScenarioSettings = ScenarioSettings()
 )
 
 data class Guest(
@@ -71,7 +107,8 @@ data class TableObservation(
     val averageLuminance: Float = 0f,
     val motionScore: Float = 0f,
     val silenceSeconds: Int = 0,
-    val roomEnergyDb: Float = -40f,
+    val roomEnergyDb: Float = -50f,
+    val audioVibeLabel: String = "Микрофон готов",
     val summaryText: String = "Ожидание анализа стола..."
 )
 
@@ -81,5 +118,5 @@ data class HostFeedItem(
     val voiceId: String,
     val preSfxId: String?,
     val text: String,
-    val source: String // "Raya LLM" or "Локальный сценарий"
+    val source: String
 )

@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
+import ru.tamada.app.ui.FloorState
 import ru.tamada.app.ui.TamadaUiState
 import ru.tamada.app.vision.LocalVisionMetrics
 import ru.tamada.app.vision.TableVisionAnalyzer
@@ -61,7 +63,12 @@ fun LiveHostScreen(
     onCycleGuestMood: (String) -> Unit,
     onToggleSlowMode: () -> Unit,
     onToggleDimScreen: () -> Unit,
-    onStopParty: () -> Unit
+    onStartParty: () -> Unit,
+    onStopParty: () -> Unit,
+    onInterruptHost: () -> Unit,
+    onAskOpenFloor: () -> Unit,
+    onConfirmGuestFloor: (String) -> Unit,
+    onFinishGuestFloor: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -104,12 +111,18 @@ fun LiveHostScreen(
                 Text(state.currentPhase.titleRu, style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = onToggleDimScreen) { Text("Затемнить") }
-                Button(
-                    onClick = onStopParty,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
-                ) {
-                    Text("Стоп")
+                if (state.isLive) {
+                    OutlinedButton(onClick = onToggleDimScreen) { Text("Затемнить") }
+                    Button(
+                        onClick = onStopParty,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+                    ) {
+                        Text("Стоп")
+                    }
+                } else {
+                    Button(onClick = onStartParty) {
+                        Text("▶ Старт эфира")
+                    }
                 }
             }
         }
@@ -134,10 +147,89 @@ fun LiveHostScreen(
             }
         }
 
-        Text(
-            "Камера: ${state.observation.summaryText} • Тишина: ${state.observation.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
-            style = MaterialTheme.typography.bodySmall
-        )
+        // Live Vision & Microphone telemetry card
+        val lv = state.localVision
+        val obs = state.observation
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "👁 Людей: ${lv.peopleCount} (лиц: ${lv.facesCount}) • 🍾 ${lv.bottlesCount} • 🥂 ${lv.glassesCount} • 📱 ${lv.phonesCount} • ${lv.delegateName} ${"%.0f".format(lv.totalMs)}мс",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (lv.detectedObjects.isNotEmpty()) {
+                    Text(
+                        "На столе: ${lv.objectsSummaryRu()}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Text(
+                    "🎤 ${obs.audioVibeLabel} (${"%.0f".format(obs.roomEnergyDb)} дБ) • Тишина: ${obs.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        // Interactive open-floor banner when a guest is taking the word
+        when (val fl = state.floorState) {
+            is FloorState.AskingOpenFloor -> {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🎤 Ждём желающего взять слово / подарить подарок...", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val candidates = state.guests.map { it.name }.ifEmpty { listOf("Гость") }
+                            candidates.take(5).forEach { name ->
+                                AssistChip(
+                                    onClick = { onConfirmGuestFloor(name) },
+                                    label = { Text("Слово: $name") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is FloorState.ConfirmingGuest -> {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Это ${fl.candidateName}?", style = MaterialTheme.typography.titleSmall)
+                        Button(onClick = { onConfirmGuestFloor(fl.candidateName) }) {
+                            Text("Да, передать слово")
+                        }
+                    }
+                }
+            }
+            is FloorState.GuestSpeaking -> {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎙 Говорит ${fl.guestName} (Тамада не перебивает)", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(onClick = onFinishGuestFloor) {
+                            Text("Закончил 👏")
+                        }
+                    }
+                }
+            }
+            is FloorState.Idle -> Unit
+        }
 
         // Quick Host Controls
         FlowRow(
@@ -149,6 +241,16 @@ fun LiveHostScreen(
                 label = { Text("🥂 Тост") }
             )
             AssistChip(
+                onClick = onAskOpenFloor,
+                label = { Text("🎤 Кто хочет слово?") }
+            )
+            if (state.plan.scenario.hasGifts) {
+                AssistChip(
+                    onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
+                    label = { Text("🎁 Подарки") }
+                )
+            }
+            AssistChip(
                 onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
                 label = { Text("🎭 Шарада") }
             )
@@ -158,7 +260,11 @@ fun LiveHostScreen(
             )
             AssistChip(
                 onClick = { onTriggerAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) },
-                label = { Text("💧 Пауза / вода") }
+                label = { Text("💧 Пауза") }
+            )
+            AssistChip(
+                onClick = onInterruptHost,
+                label = { Text("🤫 Тихо!") }
             )
             AssistChip(
                 onClick = onToggleSlowMode,
@@ -231,6 +337,8 @@ private fun TripodCameraPreview(
     }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var useFrontCamera by remember { mutableStateOf(false) }
+    val previewView = remember { PreviewView(context) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -239,44 +347,56 @@ private fun TripodCameraPreview(
         }
     }
 
+    LaunchedEffect(useFrontCamera) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        cameraProviderFuture.addListener({
+            val provider = cameraProviderFuture.get()
+            val preview = Preview.Builder().build().also {
+                it.surfaceProvider = previewView.surfaceProvider
+            }
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also {
+                    it.setAnalyzer(analysisExecutor, analyzer)
+                }
+            val preferred = if (useFrontCamera) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
+            val selector = if (provider.hasCamera(preferred)) {
+                preferred
+            } else if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            } else {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            }
+            runCatching {
+                provider.unbindAll()
+                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                zoomRatio = 1f
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
     Box(modifier = modifier) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                val previewView = PreviewView(ctx)
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                cameraProviderFuture.addListener({
-                    val provider = cameraProviderFuture.get()
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        .also {
-                            it.setAnalyzer(analysisExecutor, analyzer)
-                        }
-                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    }
-                    runCatching {
-                        provider.unbindAll()
-                        boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                    }
-                }, ContextCompat.getMainExecutor(ctx))
-                previewView
-            }
+            factory = { previewView }
         )
 
-        // Optical zoom overlay buttons (1x / 2x / 3x)
+        // Camera switch (Front <-> Back) + Optical zoom overlay (1x / 2x / 3x)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            AssistChip(
+                onClick = { useFrontCamera = !useFrontCamera },
+                label = { Text(if (useFrontCamera) "🔄 Фронт" else "🔄 Тыл") }
+            )
             listOf(1f, 2f, 3f).forEach { targetZoom ->
                 AssistChip(
                     onClick = {

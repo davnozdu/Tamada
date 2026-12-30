@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import ru.tamada.app.audio.LocalAudioAnalyzer
+import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
@@ -22,6 +24,7 @@ import ru.tamada.app.domain.PartyDirector
 import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
+import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
@@ -39,6 +42,13 @@ import ru.tamada.app.update.UpdateCheckResult
 import ru.tamada.app.vision.LocalNeuralVisionEngine
 import ru.tamada.app.vision.LocalVisionMetrics
 import java.io.File
+
+sealed interface FloorState {
+    data object Idle : FloorState
+    data object AskingOpenFloor : FloorState
+    data class ConfirmingGuest(val candidateName: String) : FloorState
+    data class GuestSpeaking(val guestName: String, val startedAtMs: Long = System.currentTimeMillis()) : FloorState
+}
 
 data class TamadaUiState(
     val plan: PartyPlan = PartyPlan(),
@@ -66,8 +76,11 @@ data class TamadaUiState(
     val isCheckingUpdate: Boolean = false,
     val updateDownloadProgress: Int? = null,
     val localVision: LocalVisionMetrics = LocalVisionMetrics(),
+    val localAudio: LocalAudioMetrics = LocalAudioMetrics(),
     val benchmarkReport: String? = null,
-    val isRunningBenchmark: Boolean = false
+    val isRunningBenchmark: Boolean = false,
+    val isGeneratingScenario: Boolean = false,
+    val floorState: FloorState = FloorState.Idle
 )
 
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,6 +91,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val llmConfigStore = LlmConfigStore(appContext)
     private val openAiClient = OpenAiCompatibleClient()
     private val appUpdater = AppUpdater(appContext)
+    private val localAudioAnalyzer = LocalAudioAnalyzer()
     private val director = PartyDirector()
 
     private val _uiState = MutableStateFlow(TamadaUiState(llmConfig = llmConfigStore.load()))
@@ -102,7 +116,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             skazClient.isSpeaking.collect { speaking ->
                 _uiState.update { it.copy(isSpeaking = speaking) }
-                // Echo avoidance: pause Raya mic while Skaz speaks
+                // Echo avoidance: pause mic while Skaz speaks
+                localAudioAnalyzer.setPausedForSpeech(speaking)
                 if (_uiState.value.isLive) {
                     if (speaking) rayaClient.stopListening() else rayaClient.startListening()
                 }
@@ -143,9 +158,94 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (event.isWakeWordTriggered && _uiState.value.isLive) {
                     triggerAction(PartyDirector.ActionType.SILENCE_BREAKER)
+                } else if (_uiState.value.isLive) {
+                    handleInteractiveTranscript(event.text, event.speakerName)
                 }
             }
         }
+    }
+
+    private fun handleInteractiveTranscript(rawText: String, detectedSpeaker: String?) {
+        val text = rawText.lowercase()
+        when (val fl = _uiState.value.floorState) {
+            is FloorState.AskingOpenFloor -> {
+                if (text.contains("я ") || text.contains("хочу") || text.contains("тост") || text.contains("подар")) {
+                    val candidate = detectedSpeaker ?: _uiState.value.guests.firstOrNull { !it.isChild }?.name ?: "гость"
+                    askGuestConfirmation(candidate)
+                }
+            }
+            is FloorState.ConfirmingGuest -> {
+                if (text.contains("да") || text.contains("верно") || text.contains("правильно") || text.contains("я")) {
+                    confirmGuestFloor(fl.candidateName)
+                } else if (text.contains("нет")) {
+                    _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor) }
+                    speakAndLog(
+                        text = "Ой, прошу прощения! Представьтесь, пожалуйста, кто хочет взять слово?",
+                        voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                        preSfxId = null,
+                        postSfxId = null,
+                        source = "Интерактив"
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun interruptHostNow() {
+        skazClient.stop()
+    }
+
+    fun askOpenFloor() {
+        _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor) }
+        triggerAction(PartyDirector.ActionType.OPEN_FLOOR)
+    }
+
+    fun askGuestConfirmation(candidateName: String) {
+        _uiState.update { it.copy(floorState = FloorState.ConfirmingGuest(candidateName)) }
+        speakAndLog(
+            text = "А это вы, $candidateName? Хотите взять слово? Я вас правильно понял?",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = null,
+            postSfxId = null,
+            source = "Подтверждение гостя"
+        )
+    }
+
+    fun confirmGuestFloor(guestName: String) {
+        skazClient.stop()
+        _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(guestName)) }
+        speakAndLog(
+            text = "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю.",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = null,
+            postSfxId = null,
+            source = "Слово гостю"
+        )
+    }
+
+    fun finishGuestFloorAndThank() {
+        val speaking = _uiState.value.floorState as? FloorState.GuestSpeaking ?: return
+        val name = speaking.guestName
+        _uiState.update { state ->
+            state.copy(
+                floorState = FloorState.Idle,
+                guests = state.guests.map { g ->
+                    if (g.name.equals(name, ignoreCase = true)) g.copy(toastsCount = g.toastsCount + 1) else g
+                }
+            )
+        }
+        speakAndLog(
+            text = "Спасибо огромное, $name! Замечательные слова — давайте поаплодируем!",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+            postSfxId = null,
+            source = "Благодарность"
+        )
+    }
+
+    fun updateTableMenuText(text: String) {
+        _uiState.update { it.copy(plan = it.plan.copy(tableMenuText = text)) }
     }
 
     fun reconnectIpc() {
@@ -311,6 +411,42 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updatePartyMode(mode: PartyMode) {
         _uiState.update { it.copy(plan = it.plan.copy(mode = mode)) }
+    }
+
+    fun updateScenario(scenario: ScenarioSettings) {
+        _uiState.update { it.copy(plan = it.plan.copy(scenario = scenario)) }
+    }
+
+    fun generateScenarioScript() {
+        if (_uiState.value.isGeneratingScenario) return
+        val state = _uiState.value
+        val cfg = state.llmConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingScenario = true) }
+            val (sys, usr) = director.buildScenarioGenerationPrompt(state.plan, state.guests)
+            val generated: String? = when (cfg.provider) {
+                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
+                else -> {
+                    when (val res = openAiClient.generate(
+                        config = cfg,
+                        systemPrompt = sys,
+                        userPrompt = usr,
+                        maxTokens = 450,
+                        temperature = 0.8
+                    )) {
+                        is LlmResult.Success -> res.text
+                        is LlmResult.Error -> null
+                    }
+                }
+            }
+            val script = generated ?: director.buildFallbackScenarioScript(state.plan, state.guests)
+            _uiState.update { st ->
+                st.copy(
+                    isGeneratingScenario = false,
+                    plan = st.plan.copy(scenario = st.plan.scenario.copy(scenarioScript = script))
+                )
+            }
+        }
     }
 
     fun updateDurationHours(hours: Int) {
@@ -524,6 +660,38 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         rayaClient.startListening()
+        localAudioAnalyzer.start(
+            scope = viewModelScope,
+            onMetrics = { audio ->
+                _uiState.update { st ->
+                    val useLocalAudio = st.rayaState != IpcConnectionState.CONNECTED
+                    st.copy(
+                        localAudio = audio,
+                        observation = if (useLocalAudio) {
+                            st.observation.copy(
+                                silenceSeconds = audio.silenceSeconds,
+                                roomEnergyDb = audio.roomEnergyDb,
+                                audioVibeLabel = audio.atmosphereLabel
+                            )
+                        } else {
+                            st.observation
+                        }
+                    )
+                }
+                // Auto-thank guest if they finished speaking (>6s of silence after >=8s on floor)
+                val fl = _uiState.value.floorState
+                if (fl is FloorState.GuestSpeaking &&
+                    System.currentTimeMillis() - fl.startedAtMs > 8_000L &&
+                    audio.silenceSeconds >= 6
+                ) {
+                    finishGuestFloorAndThank()
+                }
+            },
+            onBargeIn = {
+                // Guest started talking over Tamada -> stop speaking immediately without resisting
+                skazClient.stop()
+            }
+        )
 
         // Welcome line
         val guestNames = _uiState.value.guests.joinToString(", ") { it.name }
@@ -545,6 +713,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             while (_uiState.value.isLive) {
                 delay(5000L)
                 val state = _uiState.value
+                // Never interrupt automatically while a guest holds the floor!
+                if (state.floorState is FloorState.GuestSpeaking || state.floorState is FloorState.ConfirmingGuest) {
+                    continue
+                }
                 val elapsedMin = ((System.currentTimeMillis() - state.partyStartedAtMs) / 60_000L).toInt()
                 val phase = director.computePhase(elapsedMin, state.plan.durationMinutes)
                 _uiState.update { it.copy(elapsedMinutes = elapsedMin, currentPhase = phase) }
@@ -568,6 +740,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun stopParty() {
         partyTickerJob?.cancel()
         partyTickerJob = null
+        localAudioAnalyzer.stop()
         rayaClient.stopListening()
         skazClient.stop()
         _uiState.update { it.copy(isLive = false, dimScreenForTripod = false) }
@@ -696,6 +869,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         partyTickerJob?.cancel()
+        localAudioAnalyzer.stop()
         runCatching { mediaRecorder?.release() }
         rayaClient.disconnect()
         skazClient.disconnect()

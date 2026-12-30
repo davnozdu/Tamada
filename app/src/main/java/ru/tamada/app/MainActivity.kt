@@ -9,25 +9,45 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.ui.TamadaViewModel
 import ru.tamada.app.ui.screens.GuestCheckInScreen
 import ru.tamada.app.ui.screens.LiveHostScreen
+import ru.tamada.app.ui.screens.ScenarioScreen
 import ru.tamada.app.ui.screens.SetupScreen
 import ru.tamada.app.ui.theme.TamadaTheme
+
+private enum class TamadaTab(val route: String, val label: String, val icon: ImageVector) {
+    SCENARIO("scenario", "Сценарий", Icons.Default.AutoAwesome),
+    PLAN("setup", "План", Icons.Default.Settings),
+    GUESTS("guests", "Гости", Icons.Default.Group),
+    LIVE("live", "Эфир", Icons.Default.Videocam)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +59,8 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val vm: TamadaViewModel = viewModel()
                 val state by vm.uiState.collectAsStateWithLifecycle()
+                val backStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = backStackEntry?.destination?.route ?: TamadaTab.SCENARIO.route
 
                 var hasCameraPermission by remember {
                     mutableStateOf(
@@ -61,18 +83,51 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                Scaffold { innerPadding ->
+                fun navigateToTab(route: String) {
+                    navController.navigate(route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+
+                Scaffold(
+                    bottomBar = {
+                        if (!state.dimScreenForTripod) {
+                            NavigationBar {
+                                TamadaTab.entries.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentRoute == tab.route,
+                                        onClick = { navigateToTab(tab.route) },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
                     NavHost(
                         navController = navController,
-                        startDestination = "setup",
+                        startDestination = TamadaTab.SCENARIO.route,
                         modifier = Modifier.padding(innerPadding)
                     ) {
-                        composable("setup") {
+                        composable(TamadaTab.SCENARIO.route) {
+                            ScenarioScreen(
+                                state = state,
+                                onUpdateScenario = vm::updateScenario,
+                                onGenerateScenario = vm::generateScenarioScript
+                            )
+                        }
+                        composable(TamadaTab.PLAN.route) {
                             SetupScreen(
                                 state = state,
                                 onSelectMode = vm::updatePartyMode,
                                 onChangeHours = vm::updateDurationHours,
                                 onUpdateBottles = vm::updateDrinkBottles,
+                                onUpdateTableMenuText = vm::updateTableMenuText,
                                 onReconnectIpc = vm::reconnectIpc,
                                 onSelectLlmProvider = vm::selectLlmProvider,
                                 onUpdateLlmBaseUrl = vm::updateLlmBaseUrl,
@@ -86,21 +141,21 @@ class MainActivity : ComponentActivity() {
                                 onCheckUpdate = vm::checkForAppUpdate,
                                 onInstallUpdate = vm::downloadAndInstallUpdate,
                                 onRunBenchmark = vm::runNeuralBenchmark,
-                                onNextToGuests = { navController.navigate("guests") }
+                                onNextToGuests = { navigateToTab(TamadaTab.GUESTS.route) }
                             )
                         }
-                        composable("guests") {
+                        composable(TamadaTab.GUESTS.route) {
                             GuestCheckInScreen(
                                 state = state,
                                 onRecordAndAddGuest = vm::recordAndAddGuest,
                                 onQuickAddGuest = vm::addGuestQuick,
                                 onStartLive = {
                                     vm.startParty()
-                                    navController.navigate("live")
+                                    navigateToTab(TamadaTab.LIVE.route)
                                 }
                             )
                         }
-                        composable("live") {
+                        composable(TamadaTab.LIVE.route) {
                             LiveHostScreen(
                                 state = state,
                                 hasCameraPermission = hasCameraPermission,
@@ -117,10 +172,12 @@ class MainActivity : ComponentActivity() {
                                     vm.setPacingMode(next)
                                 },
                                 onToggleDimScreen = vm::toggleTripodDimScreen,
-                                onStopParty = {
-                                    vm.stopParty()
-                                    navController.popBackStack("setup", inclusive = false)
-                                }
+                                onStartParty = vm::startParty,
+                                onStopParty = vm::stopParty,
+                                onInterruptHost = vm::interruptHostNow,
+                                onAskOpenFloor = vm::askOpenFloor,
+                                onConfirmGuestFloor = vm::confirmGuestFloor,
+                                onFinishGuestFloor = vm::finishGuestFloorAndThank
                             )
                         }
                     }

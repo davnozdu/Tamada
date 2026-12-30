@@ -92,11 +92,16 @@ class TableVisionAnalyzer(
             val peopleDesc = when {
                 visionMetrics.peopleCount == 0 -> "в кадре никого нет"
                 visionMetrics.raisedHandsCount > 0 -> "людей: ${visionMetrics.peopleCount}, подняты руки/бокалы: ${visionMetrics.raisedHandsCount}"
-                else -> "людей в кадре: ${visionMetrics.peopleCount} (лиц: ${visionMetrics.facesCount})"
+                else -> "людей: ${visionMetrics.peopleCount} (лиц: ${visionMetrics.facesCount})"
             }
-            val timingDesc = "${visionMetrics.delegateName} ${"%.0f".format(visionMetrics.faceMs + visionMetrics.poseMs)}мс"
+            val objDesc = if (visionMetrics.detectedObjects.isNotEmpty()) {
+                " • стол: ${visionMetrics.objectsSummaryRu()}"
+            } else {
+                ""
+            }
+            val timingDesc = "${visionMetrics.delegateName} ${"%.0f".format(visionMetrics.totalMs)}мс"
 
-            onMetrics(avgLuma, motion, visionMetrics, "$peopleDesc • $lightDesc • $timingDesc")
+            onMetrics(avgLuma, motion, visionMetrics, "$peopleDesc$objDesc • $lightDesc • $timingDesc")
 
             val snapshotInterval = snapshotIntervalMsProvider().coerceAtLeast(5_000L)
             if (scaledBitmap != null && now - lastSnapshotAtMs >= snapshotInterval) {

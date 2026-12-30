@@ -47,6 +47,7 @@ fun SetupScreen(
     onSelectMode: (PartyMode) -> Unit,
     onChangeHours: (Int) -> Unit,
     onUpdateBottles: (String, Int) -> Unit,
+    onUpdateTableMenuText: (String) -> Unit,
     onReconnectIpc: () -> Unit,
     onSelectLlmProvider: (LlmProviderType) -> Unit,
     onUpdateLlmBaseUrl: (String) -> Unit,
@@ -240,6 +241,18 @@ fun SetupScreen(
             steps = 6
         )
 
+        // Free-form table description (salads, food, alcohol, quantities)
+        Text("Что на столе (еда, салаты, напитки)", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = state.plan.tableMenuText,
+            onValueChange = onUpdateTableMenuText,
+            label = { Text("Опишите стол своими словами") },
+            placeholder = { Text("Напр.: Оливье, селёдка под шубой, нарезка, 5 бут. вина, 3 пива, 3 водки, сок для детей...") },
+            minLines = 3,
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth()
+        )
+
         // Drink inventory
         if (state.plan.mode != PartyMode.KIDS) {
             Text("Запас напитков (для расчёта темпа тостов)", style = MaterialTheme.typography.titleMedium)
@@ -289,7 +302,7 @@ fun SetupScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Локальные нейросети (MediaPipe)", style = MaterialTheme.typography.titleSmall)
+                    Text("Локальные нейросети (3 модели)", style = MaterialTheme.typography.titleSmall)
                     OutlinedButton(
                         onClick = onRunBenchmark,
                         enabled = !state.isRunningBenchmark
@@ -300,7 +313,7 @@ fun SetupScreen(
                 state.benchmarkReport?.let { report ->
                     Text(report, style = MaterialTheme.typography.bodySmall)
                 } ?: Text(
-                    "Замерит скорость FaceDetector + PoseLandmarker на CPU и GPU + сжатие JPEG 512px.",
+                    "Замерит FaceDetector + PoseLandmarker + ObjectDetector (EfficientDet INT8) на CPU и GPU + JPEG 512px.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
