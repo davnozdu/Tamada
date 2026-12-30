@@ -343,6 +343,11 @@ class MainActivity : ComponentActivity() {
                                         onToggleWikipediaFacts = vm::setUseWikipediaFacts,
                                         onImportBook = vm::importKnowledgeBook,
                                         onClearBooks = vm::clearKnowledgeBooks,
+                                        onSetCompetitionMode = vm::setGameCompetitionMode,
+                                        onSetPlayerCount = vm::setGamePlayerCount,
+                                        onResetScoreboard = vm::resetGameScoreboard,
+                                        onAnnounceWinner = vm::announceGameFinalResults,
+                                        onToggleLanguage = vm::toggleGameLanguage,
                                         onStartBattleship = vm::startNewBattleship,
                                         onFireBattleship = vm::fireBattleshipAt
                                     )

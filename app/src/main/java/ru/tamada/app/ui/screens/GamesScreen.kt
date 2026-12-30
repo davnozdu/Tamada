@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import ru.tamada.app.domain.CellState
 import ru.tamada.app.domain.GameCategory
+import ru.tamada.app.domain.GameCompetitionMode
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.VoiceBattleshipEngine
@@ -66,6 +67,11 @@ fun GamesScreen(
     onToggleWikipediaFacts: (Boolean) -> Unit,
     onImportBook: (Uri) -> Unit,
     onClearBooks: () -> Unit,
+    onSetCompetitionMode: (GameCompetitionMode) -> Unit,
+    onSetPlayerCount: (Int) -> Unit,
+    onResetScoreboard: () -> Unit,
+    onAnnounceWinner: () -> Unit,
+    onToggleLanguage: (PartyLanguage) -> Unit,
     onStartBattleship: () -> Unit,
     onFireBattleship: (Int, Int) -> Unit
 ) {
@@ -153,6 +159,93 @@ fun GamesScreen(
             },
             style = MaterialTheme.typography.bodySmall
         )
+
+        // Quick language selector right in Games so bilingual/multilingual play is 1 tap!
+        val selectedLangs = state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("🌐 Языки озвучки и проверки ответов", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PartyLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = selectedLangs.contains(lang),
+                            onClick = { onToggleLanguage(lang) },
+                            label = { Text(lang.label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Competition mode & Live Scoreboard (Team vs Phone OR Individual Turns!)
+        val sb = state.scoreboard
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("🏆 Формат и счёт игры", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GameCompetitionMode.entries.forEach { m ->
+                        FilterChip(
+                            selected = sb.mode == m,
+                            onClick = { onSetCompetitionMode(m) },
+                            label = { Text("${m.emoji} ${m.titleRu}") }
+                        )
+                    }
+                }
+                if (sb.mode == GameCompetitionMode.INDIVIDUAL_TURNS) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Игроков за столом: ${sb.playerCount}", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { onSetPlayerCount(sb.playerCount - 1) }) { Text("−") }
+                            OutlinedButton(onClick = { onSetPlayerCount(sb.playerCount + 1) }) { Text("+") }
+                        }
+                    }
+                    Text(
+                        "🎙 Сейчас отвечает: ${sb.activePlayerName} (чтобы не перебивать друг друга)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        "Правильный ответ → очко вашей команде • Ошибка → очко телефону",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Text(
+                    sb.leaderboardText(),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onAnnounceWinner,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("🏁 Озвучить итоги")
+                    }
+                    OutlinedButton(
+                        onClick = onResetScoreboard
+                    ) {
+                        Text("🔄 Сброс")
+                    }
+                }
+            }
+        }
 
         // Category chips (automatically filtered for Solo 1-on-1 & 18+ mode!)
         val allow18 = state.plan.scenario.isAdult18Plus

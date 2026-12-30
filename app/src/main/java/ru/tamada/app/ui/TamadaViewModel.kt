@@ -17,11 +17,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
+import ru.tamada.app.domain.AnswerVerdict
 import ru.tamada.app.domain.BattleshipState
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.GameCard
 import ru.tamada.app.domain.GameCategory
+import ru.tamada.app.domain.GameCompetitionMode
+import ru.tamada.app.domain.GameScoreboardState
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
@@ -123,6 +126,7 @@ data class TamadaUiState(
     val offlinePackStatus: String? = null,
     val useWikipediaFacts: Boolean = true,
     val importedBooks: List<String> = emptyList(),
+    val scoreboard: GameScoreboardState = GameScoreboardState(),
     val battleship: BattleshipState = BattleshipState(),
     val telegramConfig: TelegramConfig = TelegramConfig(),
     val telegramStatus: String? = null,
@@ -695,6 +699,120 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleGameLanguage(lang: ru.tamada.app.domain.PartyLanguage) {
+        _uiState.update { st ->
+            val current = st.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
+            val updated = if (current.contains(lang)) {
+                if (current.size > 1) current - lang else current
+            } else {
+                current + lang
+            }
+            st.copy(
+                plan = st.plan.copy(
+                    scenario = st.plan.scenario.copy(languages = updated)
+                )
+            )
+        }
+        persistActiveEvent()
+    }
+
+    // === Game Scoreboard (Team vs Phone & Individual Turns) ===
+
+    fun setGameCompetitionMode(mode: GameCompetitionMode) {
+        val presentNames = _uiState.value.guests.filter { it.isPresent }.map { it.name }
+        _uiState.update { st ->
+            val count = st.scoreboard.playerCount.coerceAtLeast(1)
+            val players = buildPlayerList(count, presentNames)
+            st.copy(
+                scoreboard = st.scoreboard.copy(
+                    mode = mode,
+                    players = players,
+                    currentPlayerIndex = 0
+                )
+            )
+        }
+    }
+
+    fun setGamePlayerCount(count: Int) {
+        val clamped = count.coerceIn(1, 12)
+        val presentNames = _uiState.value.guests.filter { it.isPresent }.map { it.name }
+        val players = buildPlayerList(clamped, presentNames)
+        _uiState.update { st ->
+            st.copy(
+                scoreboard = st.scoreboard.copy(
+                    playerCount = clamped,
+                    players = players,
+                    currentPlayerIndex = st.scoreboard.currentPlayerIndex.coerceIn(0, (players.size - 1).coerceAtLeast(0))
+                )
+            )
+        }
+    }
+
+    fun resetGameScoreboard() {
+        val presentNames = _uiState.value.guests.filter { it.isPresent }.map { it.name }
+        _uiState.update { st ->
+            val players = buildPlayerList(st.scoreboard.playerCount, presentNames)
+            st.copy(
+                scoreboard = st.scoreboard.copy(
+                    players = players,
+                    currentPlayerIndex = 0,
+                    playerScores = emptyMap(),
+                    teamScore = 0,
+                    phoneScore = 0,
+                    roundsPlayed = 0
+                )
+            )
+        }
+    }
+
+    fun announceGameFinalResults() {
+        val summary = _uiState.value.scoreboard.buildWinnerAnnouncement()
+        speakAndLog(
+            text = summary,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+            source = "Итоги игры"
+        )
+    }
+
+    private fun buildPlayerList(count: Int, guestNames: List<String>): List<String> {
+        return List(count.coerceAtLeast(1)) { idx ->
+            guestNames.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Игрок ${idx + 1}"
+        }
+    }
+
+    private fun recordGameVerdict(verdict: AnswerVerdict): Boolean {
+        var reachedEnd = false
+        _uiState.update { st ->
+            val sb = st.scoreboard
+            val nextRounds = sb.roundsPlayed + 1
+            reachedEnd = nextRounds >= sb.targetRounds
+            val updatedSb = when (sb.mode) {
+                GameCompetitionMode.TEAM_VS_PHONE -> sb.copy(
+                    teamScore = if (verdict == AnswerVerdict.CORRECT) sb.teamScore + 1 else sb.teamScore,
+                    phoneScore = if (verdict == AnswerVerdict.WRONG) sb.phoneScore + 1 else sb.phoneScore,
+                    roundsPlayed = nextRounds
+                )
+                GameCompetitionMode.INDIVIDUAL_TURNS -> {
+                    val active = sb.activePlayerName
+                    val updatedScores = sb.playerScores.toMutableMap()
+                    if (verdict == AnswerVerdict.CORRECT) {
+                        updatedScores[active] = (updatedScores[active] ?: 0) + 1
+                    }
+                    val nextIdx = if (sb.players.isNotEmpty()) (sb.currentPlayerIndex + 1) % sb.players.size else 0
+                    sb.copy(
+                        playerScores = updatedScores,
+                        currentPlayerIndex = nextIdx,
+                        roundsPlayed = nextRounds
+                    )
+                }
+            }
+            st.copy(scoreboard = updatedSb)
+        }
+        return reachedEnd
+    }
+
     // === Voice Battleship 5x5 ===
 
     fun startNewBattleship() {
@@ -729,6 +847,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun speakActiveGameCard() {
         val card = _uiState.value.activeGameCard ?: return
         val langs = _uiState.value.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
+        val sb = _uiState.value.scoreboard
+        val turnPrefix = if (sb.mode == GameCompetitionMode.INDIVIDUAL_TURNS) {
+            "Отвечает ${sb.activePlayerName}! "
+        } else {
+            ""
+        }
         val voice = if (card.category == GameCategory.KIDS_RIDDLES) {
             ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ
         } else {
@@ -748,7 +872,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 val updated = card.copy(prompt = translatedPrompt, answerOrHint = translatedAnswer)
                 _uiState.update { it.copy(activeGameCard = updated) }
                 speakAndLog(
-                    text = updated.prompt,
+                    text = turnPrefix + updated.prompt,
                     voiceId = voice,
                     preSfxId = updated.preSfxId,
                     postSfxId = null,
@@ -759,7 +883,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         speakAndLog(
-            text = card.prompt,
+            text = turnPrefix + card.prompt,
             voiceId = voice,
             preSfxId = card.preSfxId,
             postSfxId = null,
@@ -982,14 +1106,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val sys = "Ты доброжелательный, весёлый голосовой ведущий игры «${card.category.titleRu}». " +
-                "Оцени устный ответ игрока: похвали, если угадал или интересно ответил, либо мягко с юмором подскажи правильный ответ. " +
+                "В САМОМ НАЧАЛЕ ответа поставь строго один тег: [CORRECT] если игрок ответил верно/отлично, [WRONG] если ошибся, или [NEUTRAL] если в игре нет правильного ответа. " +
+                "После тега оцени устный ответ игрока: похвали, если угадал, либо мягко с юмором подскажи правильный ответ. " +
                 "ВАЖНО: названия фильмов, книг и понятий в разных языках переводятся по-разному (например, «Крепкий орешек» = «Die Hard» = «Smrtonosná past») — засчитывай правильный ответ на ЛЮБОМ языке или в оригинале! " +
                 "Также засчитывай интернациональные ответы «Fake» / «Not Fake». $langReplyInstruction"
             val usr = "Задание было: ${card.prompt}\n" +
                 "Эталонный ответ/подсказка: ${card.answerOrHint ?: "творческий ответ без жёсткого эталона"}\n" +
                 "Игрок ответил голосом (${spokenLang?.code?.uppercase() ?: "AUTO"}): «$spokenText»."
 
-            val reply: String? = when (cfg.provider) {
+            val rawReply: String? = when (cfg.provider) {
                 LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
                 LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
                     is LlmResult.Success -> res.text
@@ -1001,18 +1126,44 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            val finalReply = reply ?: evaluateMultilingualOfflineAnswer(spokenText, card)
+            val (verdict, cleanReply) = if (rawReply != null) {
+                val v = when {
+                    rawReply.contains("[CORRECT]", ignoreCase = true) -> AnswerVerdict.CORRECT
+                    rawReply.contains("[WRONG]", ignoreCase = true) -> AnswerVerdict.WRONG
+                    else -> AnswerVerdict.NEUTRAL
+                }
+                val cleaned = rawReply
+                    .replace(Regex("\\[(CORRECT|WRONG|NEUTRAL)]", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                v to cleaned
+            } else {
+                evaluateMultilingualOfflineAnswerWithVerdict(spokenText, card)
+            }
+
+            val finishedMatch = recordGameVerdict(verdict)
+            val scoreNote = when {
+                finishedMatch -> "\n\n" + _uiState.value.scoreboard.buildWinnerAnnouncement()
+                verdict == AnswerVerdict.CORRECT && _uiState.value.scoreboard.mode == GameCompetitionMode.TEAM_VS_PHONE ->
+                    " Очко вашей команде! (${_uiState.value.scoreboard.teamScore}:${_uiState.value.scoreboard.phoneScore})"
+                verdict == AnswerVerdict.WRONG && _uiState.value.scoreboard.mode == GameCompetitionMode.TEAM_VS_PHONE ->
+                    " Очко телефону! (${_uiState.value.scoreboard.teamScore}:${_uiState.value.scoreboard.phoneScore})"
+                else -> ""
+            }
+
             speakAndLog(
-                text = finalReply,
+                text = cleanReply + scoreNote,
                 voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
-                postSfxId = null,
+                preSfxId = if (verdict == AnswerVerdict.CORRECT) ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE else null,
+                postSfxId = if (finishedMatch) ru.tamada.ipc.IpcConstants.Sfx.FANFARE else null,
                 source = "Голосовой ответ (${spokenLang?.code?.uppercase() ?: "AUTO"})"
             )
         }
     }
 
-    private fun evaluateMultilingualOfflineAnswer(spokenText: String, card: GameCard): String {
+    private fun evaluateMultilingualOfflineAnswerWithVerdict(
+        spokenText: String,
+        card: GameCard
+    ): Pair<AnswerVerdict, String> {
         val lowSpoken = spokenText.lowercase().trim()
         val ans = card.answerOrHint.orEmpty()
         val lowAns = ans.lowercase()
@@ -1033,13 +1184,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         return when {
             (spokeTrue && ansTrue) || (spokeFalse && ansFalse) ->
-                "🎉 В точку! / Correct! / Precies! «$spokenText» — $ans"
+                AnswerVerdict.CORRECT to "🎉 В точку! / Correct! / Precies! «$spokenText» — $ans"
             (spokeTrue && ansFalse) || (spokeFalse && ansTrue) ->
-                "😄 Почти! / Almost! / Bijna! «$spokenText» — $ans"
+                AnswerVerdict.WRONG to "😄 Почти! / Almost! / Bijna! «$spokenText» — $ans"
             ans.isNotBlank() ->
-                "Принято («$spokenText»)! $ans"
+                AnswerVerdict.NEUTRAL to "Принято («$spokenText»)! $ans"
             else ->
-                "Принято! «$spokenText» — отличный ответ!"
+                AnswerVerdict.CORRECT to "Принято! «$spokenText» — отличный ответ!"
         }
     }
 

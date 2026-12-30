@@ -22,8 +22,8 @@ android {
         applicationId = "ru.tamada.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.25.1"
+        versionCode = 34
+        versionName = "0.26.1"
     }
 
     signingConfigs {
