@@ -32,6 +32,16 @@ enum class MusicRequestStyle(
     QUIET_LOUNGE("🌙 Сделать потише", "спокойный тихий фон", IpcConstants.MusicMoods.COZY_FESTIVE, 0.22f)
 }
 
+data class PendingMusicRequest(
+    val id: Int,
+    val guestName: String,
+    val guestChatId: String,
+    val requestLabel: String,
+    val skazMood: String,
+    val volume: Float,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 object SecretMissionsCatalog {
     val allMissions: List<String> = listOf(
         "Незаметно вставь в тост или разговор слово «пингвин», чтобы никто не заподозрил задание.",

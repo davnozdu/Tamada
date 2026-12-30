@@ -86,7 +86,10 @@ fun LiveHostScreen(
     onAddQuickReminder: (Int, String, ReminderTarget) -> Unit,
     onAddNewYearChimes: () -> Unit,
     onRemoveReminder: (String) -> Unit,
-    onAnnounceOscars: () -> Unit
+    onAnnounceOscars: () -> Unit,
+    onApproveMusic: (Int) -> Unit,
+    onRejectMusic: (Int) -> Unit,
+    onCycleDanceLimit: () -> Unit
 ) {
     // Low-heat tripod dim overlay
     if (state.dimScreenForTripod) {
@@ -435,6 +438,45 @@ fun LiveHostScreen(
                                 onClick = onAnnounceOscars,
                                 label = { Text("🏆 Оскары вечера") }
                             )
+                            AssistChip(
+                                onClick = onCycleDanceLimit,
+                                label = {
+                                    Text(
+                                        if (state.danceLimitMinutes > 0) "⏱ Танцы: ${state.danceLimitMinutes}м"
+                                        else "⏱ Танцы: без лимита"
+                                    )
+                                }
+                            )
+                        }
+                        if (state.pendingMusicRequests.isNotEmpty()) {
+                            Text(
+                                "🎵 Заявки на музыку (на согласовании модератора):",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            state.pendingMusicRequests.forEach { req ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "#${req.id} ${req.guestName}: «${req.requestLabel}»",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        AssistChip(
+                                            onClick = { onApproveMusic(req.id) },
+                                            label = { Text("✅") }
+                                        )
+                                        AssistChip(
+                                            onClick = { onRejectMusic(req.id) },
+                                            label = { Text("❌") }
+                                        )
+                                    }
+                                }
+                            }
                         }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

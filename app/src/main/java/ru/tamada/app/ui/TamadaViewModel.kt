@@ -41,6 +41,7 @@ import ru.tamada.app.domain.PartyOscarsGenerator
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.PartyReminder
+import ru.tamada.app.domain.PendingMusicRequest
 import ru.tamada.app.domain.ReminderTarget
 import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.SecretMissionsCatalog
@@ -153,6 +154,8 @@ data class TamadaUiState(
     val autoVolumeEnabled: Boolean = true,
     val secretMissions: Map<String, String> = emptyMap(),
     val reminders: List<PartyReminder> = emptyList(),
+    val pendingMusicRequests: List<PendingMusicRequest> = emptyList(),
+    val danceLimitMinutes: Int = 15,
     val extrasStatus: String? = null
 )
 
@@ -171,6 +174,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val knowledgeSources = KnowledgeSourceManager(appContext)
     private val autoPhotographer = AutoPhotographer(appContext)
     private var lastAutoVolumeAdjustMs: Long = 0L
+    private val lastMusicRequestByChatMs = mutableMapOf<String, Long>()
+    private val pendingCustomMusicPromptChats = mutableSetOf<String>()
+    private var nextMusicRequestId = 1
+    private var danceStartedAtMs: Long = 0L
     private val remoteServer = TamadaRemoteServer(appContext)
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
@@ -1219,6 +1226,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             "Друзья, пора немного размяться! Включаю танцевальную музыку — танцуем по желанию, без принуждения!"
         }
+        danceStartedAtMs = System.currentTimeMillis()
         skazClient.playBackgroundMusic(ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY, 0.7f)
         _uiState.update { it.copy(isMusicPlaying = true) }
         speakAndLog(
@@ -1581,8 +1589,43 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             return true
         }
 
-        // === Music Request via Telegram Bot ===
+        // === Moderated Music Request via Telegram Bot (Anti-Spam + Moderator Approval!) ===
+        if (!upd.isGroup && (txt.startsWith("/approve") || txt.startsWith("/reject"))) {
+            val isApprove = txt.startsWith("/approve")
+            val num = txt.substringAfter(" ", "").trim().toIntOrNull()
+            val targetReq = if (num != null) {
+                _uiState.value.pendingMusicRequests.firstOrNull { it.id == num }
+            } else {
+                _uiState.value.pendingMusicRequests.firstOrNull()
+            }
+            if (targetReq != null) {
+                if (isApprove) approveMusicRequest(targetReq.id) else rejectMusicRequest(targetReq.id)
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    if (isApprove) "✅ Одобрено: ${targetReq.guestName} — «${targetReq.requestLabel}»"
+                    else "❌ Отклонено: ${targetReq.guestName} — «${targetReq.requestLabel}»",
+                    withPartyKeyboard = true
+                )
+            } else {
+                telegramClient.sendMessage(token, upd.chatId, "Очередь музыкальных заявок пуста.", withPartyKeyboard = true)
+            }
+            return true
+        }
+
         if (txt == TelegramBotClient.BTN_MUSIC.lowercase() || txt == "/music") {
+            val lastMs = lastMusicRequestByChatMs[upd.chatId] ?: 0L
+            val hasPending = _uiState.value.pendingMusicRequests.any { it.guestChatId == upd.chatId }
+            if (hasPending || (System.currentTimeMillis() - lastMs) < 300_000L) {
+                telegramClient.sendMessage(
+                    token,
+                    upd.chatId,
+                    "⏳ Вы уже недавно отправили музыкальную заявку (лимит — 1 заявка раз в 5 минут, чтобы не заспамить плейлист).",
+                    withPartyKeyboard = true
+                )
+                return true
+            }
+            pendingCustomMusicPromptChats.add(upd.chatId)
             val rows = listOf(
                 listOf(MusicRequestStyle.PARTY_HITS.buttonLabel, MusicRequestStyle.DANCE_90S.buttonLabel),
                 listOf(MusicRequestStyle.COZY_JAZZ.buttonLabel, MusicRequestStyle.QUIET_LOUNGE.buttonLabel),
@@ -1591,35 +1634,51 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             telegramClient.sendMessage(
                 token,
                 upd.chatId,
-                "🎵 Какую атмосферу включить сейчас за столом?",
+                "🎵 Выберите стиль кнопкой или напишите название трека — заявка уйдёт модератору на согласование:",
                 customKeyboardRows = rows
             )
             return true
         }
+
         val requestedStyle = MusicRequestStyle.entries.firstOrNull {
             it.buttonLabel.equals(upd.text?.trim(), ignoreCase = true)
         }
-        if (requestedStyle != null) {
-            skazClient.playBackgroundMusic(requestedStyle.skazMood, requestedStyle.defaultVolume)
+        if (requestedStyle != null || (pendingCustomMusicPromptChats.remove(upd.chatId) && !upd.text.isNullOrBlank() && !txt.startsWith("/") && txt != TelegramBotClient.BTN_CANCEL.lowercase())) {
+            pendingCustomMusicPromptChats.remove(upd.chatId)
+            val label = requestedStyle?.titleRu ?: upd.text.orEmpty().trim().take(80)
+            val mood = requestedStyle?.skazMood ?: label
+            val vol = requestedStyle?.defaultVolume ?: 0.65f
+            val req = PendingMusicRequest(
+                id = nextMusicRequestId++,
+                guestName = name,
+                guestChatId = upd.chatId,
+                requestLabel = label,
+                skazMood = mood,
+                volume = vol
+            )
+            lastMusicRequestByChatMs[upd.chatId] = System.currentTimeMillis()
             _uiState.update {
                 it.copy(
-                    isMusicPlaying = true,
-                    extrasStatus = "🎵 $name заказал(а): ${requestedStyle.titleRu}"
+                    pendingMusicRequests = it.pendingMusicRequests + req,
+                    extrasStatus = "🎵 Заявка #${req.id} от $name: «$label» (ждёт одобрения модератора)"
                 )
             }
-            speakAndLog(
-                text = "Музыкальная заявка от $name! Переключаю атмосферу на ${requestedStyle.titleRu}.",
-                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
-                postSfxId = null,
-                source = "Заказ музыки (Telegram)"
-            )
             telegramClient.sendMessage(
                 token,
                 upd.chatId,
-                "🎵 Принято! Включаем «${requestedStyle.titleRu}» для всех!",
+                "🎵 Заявка «$label» отправлена модератору на согласование! Как только одобрит — сразу включим.",
                 withPartyKeyboard = true
             )
+            // Notify all moderators privately in Telegram!
+            val mods = _uiState.value.guests.filter { it.isModerator && it.telegramChatId != null }
+            mods.forEach { m ->
+                telegramClient.sendMessage(
+                    token,
+                    m.telegramChatId!!,
+                    "🎵 Заявка на музыку #${req.id} от $name:\n«$label»\n\nОдобрить: /approve ${req.id}\nОтклонить: /reject ${req.id}",
+                    withPartyKeyboard = true
+                )
+            }
             return true
         }
 
@@ -2905,6 +2964,95 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // === Moderated Music Queue & Dance Time Limit ===
+
+    fun approveMusicRequest(requestId: Int) {
+        val req = _uiState.value.pendingMusicRequests.firstOrNull { it.id == requestId } ?: return
+        _uiState.update {
+            it.copy(
+                pendingMusicRequests = it.pendingMusicRequests.filterNot { r -> r.id == requestId },
+                isMusicPlaying = true,
+                extrasStatus = "✅ Включили заявку от ${req.guestName}: «${req.requestLabel}»"
+            )
+        }
+        danceStartedAtMs = System.currentTimeMillis()
+        skazClient.playBackgroundMusic(req.skazMood, req.volume)
+        speakAndLog(
+            text = "Музыкальная заявка от ${req.guestName} одобрена! Включаем: ${req.requestLabel}.",
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+            postSfxId = null,
+            source = "Музыка (одобрено)"
+        )
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isNotBlank()) {
+            viewModelScope.launch {
+                telegramClient.sendMessage(
+                    token,
+                    req.guestChatId,
+                    "✅ Модератор одобрил вашу заявку «${req.requestLabel}» — уже играет!",
+                    withPartyKeyboard = true
+                )
+            }
+        }
+    }
+
+    fun rejectMusicRequest(requestId: Int) {
+        val req = _uiState.value.pendingMusicRequests.firstOrNull { it.id == requestId } ?: return
+        _uiState.update {
+            it.copy(
+                pendingMusicRequests = it.pendingMusicRequests.filterNot { r -> r.id == requestId },
+                extrasStatus = "❌ Отклонена заявка от ${req.guestName}: «${req.requestLabel}»"
+            )
+        }
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isNotBlank()) {
+            viewModelScope.launch {
+                telegramClient.sendMessage(
+                    token,
+                    req.guestChatId,
+                    "Модератор пока отложил заявку «${req.requestLabel}» — сейчас другой формат вечера 👌",
+                    withPartyKeyboard = true
+                )
+            }
+        }
+    }
+
+    fun cycleDanceLimitMinutes() {
+        val options = listOf(10, 15, 25, 0) // 0 = no auto-stop
+        _uiState.update { st ->
+            val nextIdx = (options.indexOf(st.danceLimitMinutes) + 1) % options.size
+            val nextVal = options[nextIdx]
+            st.copy(
+                danceLimitMinutes = nextVal,
+                extrasStatus = if (nextVal > 0) "⏱ Авто-стоп танцев через $nextVal мин" else "⏱ Авто-стоп танцев выключен"
+            )
+        }
+    }
+
+    private fun checkDanceTimeLimit() {
+        val st = _uiState.value
+        if (!st.isMusicPlaying || st.danceLimitMinutes <= 0 || danceStartedAtMs <= 0L) return
+        val elapsedMin = (System.currentTimeMillis() - danceStartedAtMs) / 60_000L
+        if (elapsedMin >= st.danceLimitMinutes) {
+            danceStartedAtMs = 0L
+            skazClient.stopBackgroundMusic()
+            _uiState.update {
+                it.copy(
+                    isMusicPlaying = false,
+                    extrasStatus = "⏱ Танцевальная пауза (${st.danceLimitMinutes} мин) завершена — музыка остановлена"
+                )
+            }
+            speakAndLog(
+                text = "Друзья, танцевальная пауза подошла к концу! Возвращаемся за стол, переводим дух и наполняем бокалы!",
+                voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                preSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
+                postSfxId = null,
+                source = "Лимит танцев"
+            )
+        }
+    }
+
     // === Personalized Party Oscars ===
 
     fun announcePartyOscars() {
@@ -3137,6 +3285,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
                 val nowMs = System.currentTimeMillis()
                 checkAndFireClockReminders()
+                checkDanceTimeLimit()
                 val decision = director.evaluateAutomaticTrigger(
                     plan = state.plan,
                     guests = state.guests,

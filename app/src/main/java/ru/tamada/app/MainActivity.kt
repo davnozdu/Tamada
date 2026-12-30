@@ -388,7 +388,10 @@ class MainActivity : ComponentActivity() {
                                         onAddQuickReminder = vm::addQuickReminder,
                                         onAddNewYearChimes = vm::addNewYearChimesReminder,
                                         onRemoveReminder = vm::removeReminder,
-                                        onAnnounceOscars = vm::announcePartyOscars
+                                        onAnnounceOscars = vm::announcePartyOscars,
+                                        onApproveMusic = vm::approveMusicRequest,
+                                        onRejectMusic = vm::rejectMusicRequest,
+                                        onCycleDanceLimit = vm::cycleDanceLimitMinutes
                                     )
                                 }
                             }
