@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
 import ru.tamada.app.domain.ReminderTarget
+import ru.tamada.app.ipc.SpeechText
 import ru.tamada.app.ui.FloorState
 import ru.tamada.app.ui.TamadaUiState
 import ru.tamada.app.vision.LocalVisionMetrics
@@ -384,7 +385,7 @@ private fun LivePanel(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "📡 Пульт: $addr$btLabel",
+                                    "📡 Пульт: $addr • PIN ${state.hostRemotePin}$btLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.weight(1f)
@@ -674,7 +675,7 @@ private fun LivePanel(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Text(item.text, style = MaterialTheme.typography.bodyMedium)
+                        Text(SpeechText.forScreen(item.text), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }

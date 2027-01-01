@@ -50,6 +50,7 @@ import androidx.navigation.compose.rememberNavController
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.ui.TamadaViewModel
 import ru.tamada.app.ui.screens.AppSettingsScreen
+import ru.tamada.app.ui.screens.DictationDialog
 import ru.tamada.app.ui.screens.EventsHomeScreen
 import ru.tamada.app.ui.screens.GamesScreen
 import ru.tamada.app.ui.screens.GuestCheckInScreen
@@ -124,6 +125,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                state.dictation?.let {
+                    DictationDialog(it, onFinish = vm::finishDictation, onCancel = vm::cancelDictation)
+                }
+
                 var hasCameraPermission by remember {
                     mutableStateOf(
                         ContextCompat.checkSelfPermission(
@@ -155,6 +160,9 @@ class MainActivity : ComponentActivity() {
                             add(Manifest.permission.BLUETOOTH_CONNECT)
                             add(Manifest.permission.BLUETOOTH_SCAN)
                             add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            add(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
                     permissionLauncher.launch(perms.toTypedArray())
@@ -259,7 +267,11 @@ class MainActivity : ComponentActivity() {
                                     onInstallUpdate = vm::downloadAndInstallUpdate,
                                     onUpdatePlexUrl = vm::updatePlexServerUrl,
                                     onUpdatePlexToken = vm::updatePlexToken,
-                                    onTestPlex = vm::testPlexConnection
+                                    onTestPlex = vm::testPlexConnection,
+                                    speechModelMegabytes = vm.speechModelMegabytes,
+                                    onDownloadSpeechModel = vm::downloadSpeechModel,
+                                    onCancelSpeechModel = vm::cancelSpeechModelDownload,
+                                    onDeleteSpeechModel = vm::deleteSpeechModel
                                 )
                             }
                         }
@@ -330,6 +342,7 @@ class MainActivity : ComponentActivity() {
                                         onUpdateScenario = vm::updateScenario,
                                         onUpdateSoloProfile = vm::updateSoloProfile,
                                         onDictatedSoloInfo = vm::appendDictatedSoloInfo,
+                                        onListen = vm::listenOnDevice,
                                         onGenerateScenario = vm::generateScenarioScript
                                     )
                                 }
@@ -386,6 +399,8 @@ class MainActivity : ComponentActivity() {
                                         onClearBooks = vm::clearKnowledgeBooks,
                                         onSetCompetitionMode = vm::setGameCompetitionMode,
                                         onSetPlayerCount = vm::setGamePlayerCount,
+                                        onCyclePlayerLanguage = vm::cyclePlayerLanguage,
+                                        onListen = vm::listenOnDevice,
                                         onResetScoreboard = vm::resetGameScoreboard,
                                         onAnnounceWinner = vm::announceGameFinalResults,
                                         onToggleLanguage = vm::toggleGameLanguage,

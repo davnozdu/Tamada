@@ -38,6 +38,13 @@
 Подробная пошаговая инструкция с готовыми фрагментами кода для `AndroidManifest.xml` и `Service`:
 👉 [docs/IPC_INTEGRATION.md](docs/IPC_INTEGRATION.md)
 
+## Сторонние компоненты
+
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — запуск моделей речи; берётся из GitHub Releases проекта при сборке.
+- [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) — `app/src/main/assets/silero_vad.onnx`.
+- [Whisper small](https://github.com/openai/whisper) (MIT) — скачивается на телефон по кнопке в Настройках.
+- Звуковые эффекты `res/raw/sfx_*` синтезированы скриптом `tools/make_sfx.py`.
+
 ## Сборка
 
 Откройте проект в **Android Studio** (AGP 8.7+, JDK 17, Android SDK 35) и запустите конфигурацию `app` на устройстве Android 8.0+ (API 26+).

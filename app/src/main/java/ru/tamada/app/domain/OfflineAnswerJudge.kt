@@ -4,27 +4,58 @@ package ru.tamada.app.domain
 object OfflineAnswerJudge {
 
     private val trueWords = setOf(
-        "да", "правда", "верю", "верно", "факт", "yes", "true", "ja", "waar", "klopt", "ano", "pravda", "stimmt", "richtig", "wahr"
+        "да", "правда", "верю", "верно", "факт", "yes", "true", "believe", "right", "ja", "waar", "klopt", "geloof", "ano", "pravda", "verim",
+        "stimmt", "richtig", "wahr", "glaube"
     )
     private val falseWords = setOf(
         "нет", "неправда", "ложь", "фейк", "фэйк", "миф", "выдумка", "no", "false", "fake", "nee", "onwaar",
-        "nein", "falsch", "ne", "lez", "nepravda"
+        "nein", "falsch", "ne", "lez", "nepravda", "neverim"
     )
     private val negations = setOf("не", "not", "niet", "nicht", "geen", "kein", "neni", "ne")
 
+    private val closingNegations = setOf("nicht", "niet")
+
     /** true = "I believe it", false = "I don't", null = not a true/false phrase. «Не верю» is one unit, not «верю». */
     internal fun belief(raw: String): Boolean? {
-        val w = spokenWords(raw)
+        val w = spokenWords(raw.replace(Regex("n['’]t\\b", RegexOption.IGNORE_CASE), " not"))
         for (i in w.indices) {
             val next = w.getOrNull(i + 1)
             if (w[i] in negations && next != null) {
                 if (next in trueWords) return false
                 if (next in falseWords) return true
             }
-            if (w[i] in trueWords) return true
+            // «Das glaube ich nicht», «dat klopt niet»: the negation comes last.
+            if (w[i] in trueWords) return w.drop(i + 1).take(3).none { it in closingNegations }
             if (w[i] in falseWords) return false
         }
         return null
+    }
+
+    /**
+     * A round whose answers are all known: nothing is left to an AI.
+     * @param mayAskAgain whether an indistinct answer may be asked for again (a null verdict) or counts as wrong
+     */
+    fun judge(spokenText: String, text: PolyglotText, languages: List<PartyLanguage>, mayAskAgain: Boolean): JudgedAnswer {
+        val heard = if (text.isTrue != null) {
+            belief(spokenText)?.let { if (it == text.isTrue) AnswerVerdict.CORRECT else AnswerVerdict.WRONG }
+        } else {
+            when (AnswerMatcher.match(spokenText, text.allAnswers)) {
+                AnswerMatcher.Match.YES -> AnswerVerdict.CORRECT
+                AnswerMatcher.Match.UNCLEAR -> null
+                AnswerMatcher.Match.NO -> AnswerVerdict.WRONG
+            }
+        }
+        val verdict = heard ?: if (mayAskAgain) null else AnswerVerdict.WRONG
+        return JudgedAnswer(
+            verdict,
+            PolyglotPhrases.inEach(languages) { lang ->
+                when (verdict) {
+                    null -> PolyglotPhrases.sayAgain(lang)
+                    AnswerVerdict.CORRECT -> PolyglotPhrases.right(lang) + " " + PolyglotPhrases.answer(lang, text)
+                    else -> PolyglotPhrases.wrong(lang) + " " + PolyglotPhrases.answer(lang, text)
+                }
+            }
+        )
     }
 
     fun judge(spokenText: String, card: GameCard): Pair<AnswerVerdict, String> {

@@ -27,8 +27,18 @@ data class GameCard(
     val answerOrHint: String? = null,
     val isAdult18Plus: Boolean = false,
     val isKidsFriendly: Boolean = true,
-    val preSfxId: String = IpcConstants.Sfx.DRUMROLL
-)
+    val preSfxId: String = IpcConstants.Sfx.DRUMROLL,
+    /** Set for rounds written in every language; [prompt] and [answerOrHint] then show the languages in play. */
+    val polyglot: PolyglotText? = null
+) {
+    fun inLanguages(languages: List<PartyLanguage>): GameCard {
+        val text = polyglot ?: return this
+        return copy(
+            prompt = PolyglotPhrases.inEach(languages) { text.prompts.getValue(it) },
+            answerOrHint = PolyglotPhrases.inEach(languages) { PolyglotPhrases.answer(it, text) }
+        )
+    }
+}
 
 /**
  * Curated offline collection of low-effort, zero-prop table games for adults, families, and kids.
@@ -43,24 +53,6 @@ object PartyGamesCatalog {
             category = GameCategory.TRUTH_OR_FAKE,
             prompt = "Верю или не верю: в Японии есть традиция есть на Рождество курицу из KFC, и её заказывают за два месяца вперёд.",
             answerOrHint = "ПРАВДА! Эта традиция появилась в 1974 году после удачной рекламной кампании и держится до сих пор."
-        ),
-        GameCard(
-            id = "tf2",
-            category = GameCategory.TRUTH_OR_FAKE,
-            prompt = "Верю или не верю: у осьминога три сердца и голубая кровь.",
-            answerOrHint = "ПРАВДА! Два сердца качают кровь к жабрам, а третье — по всему телу."
-        ),
-        GameCard(
-            id = "tf3",
-            category = GameCategory.TRUTH_OR_FAKE,
-            prompt = "Верю или не верю: Эйфелева башня летом становится примерно на 15 сантиметров выше, чем зимой.",
-            answerOrHint = "ПРАВДА! Металл расширяется от летней жары."
-        ),
-        GameCard(
-            id = "tf4",
-            category = GameCategory.TRUTH_OR_FAKE,
-            prompt = "Верю или не верю: бананы с точки зрения ботаники — это ягоды, а клубника — нет.",
-            answerOrHint = "ПРАВДА! Банан и арбуз — ягоды, а клубника — ложная ягода (многоорешек)."
         ),
         GameCard(
             id = "tf5",
@@ -212,12 +204,6 @@ object PartyGamesCatalog {
             category = GameCategory.GUESS_MOVIE,
             prompt = "Угадай фильм: Мужчина напился в бане с друзьями, случайно улетел в другой город, вломился в чужую квартиру и разрушил чужую свадьбу.",
             answerOrHint = "«Ирония судьбы, или С лёгким паром!»"
-        ),
-        GameCard(
-            id = "gm2",
-            category = GameCategory.GUESS_MOVIE,
-            prompt = "Угадай фильм: Маленький мальчик остался один дома на Рождество и устроил двум взрослым ворам полосу препятствий на грани выживания.",
-            answerOrHint = "«Один дома»!"
         ),
         GameCard(
             id = "gm3",

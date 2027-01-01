@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -35,10 +36,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.tamada.app.remote.PairedBtDevice
+import ru.tamada.app.remote.PinRefusedException
 import ru.tamada.app.remote.RemoteHostStatus
 import ru.tamada.app.remote.TamadaBluetoothClient
 import ru.tamada.app.remote.TamadaRemoteClient
@@ -65,6 +68,8 @@ fun RemoteControlScreen() {
     var addressDraft by rememberSaveable { mutableStateOf("") }
     // The address in use; what is still being typed must not be polled letter by letter.
     var hostAddress by rememberSaveable { mutableStateOf("") }
+    var pin by rememberSaveable { mutableStateOf("") }
+    var connects by remember { mutableStateOf(0) }
     var pairedDevices by remember { mutableStateOf<List<PairedBtDevice>>(emptyList()) }
     var btConnectedName by remember { mutableStateOf<String?>(null) }
     var connectedStatus by remember { mutableStateOf<RemoteHostStatus?>(null) }
@@ -85,7 +90,7 @@ fun RemoteControlScreen() {
                 if (hostAddress.isBlank() && addressDraft.isBlank()) {
                     addressDraft = foundAddr
                     hostAddress = foundAddr
-                    feedback = "🟢 Найден Хост в Wi-Fi: $foundAddr"
+                    feedback = "🟢 Найден Хост в Wi-Fi: $foundAddr. Введите PIN с его экрана."
                 }
             }
         } else {
@@ -95,19 +100,25 @@ fun RemoteControlScreen() {
     }
 
     // Periodic status refresh while connected
-    LaunchedEffect(transport, hostAddress, btConnectedName) {
+    LaunchedEffect(transport, hostAddress, pin, btConnectedName, connects) {
         connectedStatus = null
         var failures = 0
         while (true) {
             val reply = when {
                 transport == RemoteTransport.BLUETOOTH && btConnectedName != null -> btClient.fetchStatus()
-                transport == RemoteTransport.WIFI_IP && hostAddress.isNotBlank() -> wifiClient.fetchStatus(hostAddress)
+                transport == RemoteTransport.WIFI_IP && hostAddress.isNotBlank() && pin.length == 4 -> wifiClient.fetchStatus(hostAddress, pin)
                 else -> null
             }
             reply?.onSuccess {
                 failures = 0
                 connectedStatus = it
             }?.onFailure {
+                if (it is PinRefusedException) {
+                    connectedStatus = null
+                    feedback = "🔒 ${it.message}"
+                    // Asking again with the same PIN would only lock this phone out.
+                    return@LaunchedEffect
+                }
                 failures++
                 val isBluetooth = transport == RemoteTransport.BLUETOOTH
                 // A dropped Bluetooth socket is gone for good; over Wi-Fi one lost request means nothing.
@@ -133,8 +144,10 @@ fun RemoteControlScreen() {
                 if (hostAddress.isBlank() && addressDraft.isNotBlank()) hostAddress = addressDraft.trim()
                 if (hostAddress.isBlank()) {
                     Result.failure(IllegalStateException("Укажите IP Хоста"))
+                } else if (pin.length != 4) {
+                    Result.failure(IllegalStateException("Введите PIN с экрана Хоста"))
                 } else {
-                    wifiClient.sendCommand(hostAddress, action, guestName, value)
+                    wifiClient.sendCommand(hostAddress, pin, action, guestName, value)
                 }
             }
             feedback = res.fold(
@@ -244,15 +257,25 @@ fun RemoteControlScreen() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { typed -> pin = typed.filter { it in '0'..'9' }.take(4) },
+                        label = { Text("PIN с экрана Хоста (вкладка «Эфир»)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
+                            enabled = pin.length == 4,
                             onClick = {
                                 scope.launch {
                                     val address = addressDraft.trim()
                                     feedback = "Подключаемся к $address..."
-                                    val res = wifiClient.fetchStatus(address)
+                                    val res = wifiClient.fetchStatus(address, pin)
                                     res.onSuccess {
                                         hostAddress = address
+                                        connects++
                                         connectedStatus = it
                                         feedback = "🟢 Подключено к «${it.eventTitle}»"
                                     }.onFailure {
@@ -269,7 +292,7 @@ fun RemoteControlScreen() {
                                 wifiClient.startDiscovery { addr ->
                                     addressDraft = addr
                                     hostAddress = addr
-                                    feedback = "🟢 Найден Хост: $addr"
+                                    feedback = "🟢 Найден Хост: $addr. Введите PIN с его экрана."
                                 }
                             }
                         ) {

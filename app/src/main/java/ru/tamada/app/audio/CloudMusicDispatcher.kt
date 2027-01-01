@@ -20,11 +20,18 @@ enum class CloudMusicService(
     val labelRu: String,
     val packageName: String?
 ) {
+    NONE("🔇 Без музыки", null),
     SKAZ("🎵 Skaz (фон)", null),
     PLEX("🟠 Plex (фон)", "com.plexapp.android"),
     YOUTUBE_MUSIC("▶️ YouTube Music", "com.google.android.apps.youtube.music"),
     SPOTIFY("🟢 Spotify", "com.spotify.music"),
-    APPLE_MUSIC("🍎 Apple Music", "com.apple.android.music")
+    APPLE_MUSIC("🍎 Apple Music", "com.apple.android.music");
+
+    companion object {
+        /** The other players open over Tamada and take its camera and microphone away, so they are never a default. */
+        fun default(plex: PlexConfig): CloudMusicService =
+            if (plex.serverUrl.isNotBlank() && plex.token.isNotBlank()) PLEX else NONE
+    }
 }
 
 data class PlexConfig(
@@ -369,7 +376,7 @@ class CloudMusicDispatcher(private val context: Context) {
      * Returns true if an external cloud player handled the intent.
      */
     fun playInCloudService(service: CloudMusicService, query: String, track: CloudTrackInfo?): Boolean {
-        if (service == CloudMusicService.SKAZ) return false
+        if (service == CloudMusicService.SKAZ || service == CloudMusicService.NONE) return false
         val searchQuery = track?.displayTitle() ?: query
 
         // 1) Prefer Android's official MEDIA_PLAY_FROM_SEARCH targeted at the selected cloud app
@@ -391,7 +398,7 @@ class CloudMusicDispatcher(private val context: Context) {
             CloudMusicService.YOUTUBE_MUSIC -> "https://music.youtube.com/search?q=$encoded"
             CloudMusicService.SPOTIFY -> "https://open.spotify.com/search/$encoded"
             CloudMusicService.APPLE_MUSIC -> track?.appleUrl ?: "https://music.apple.com/search?term=$encoded"
-            CloudMusicService.SKAZ, CloudMusicService.PLEX -> return false
+            CloudMusicService.NONE, CloudMusicService.SKAZ, CloudMusicService.PLEX -> return false
         }
         val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUri)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

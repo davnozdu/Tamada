@@ -18,6 +18,7 @@ import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.ToastFrequency
+import ru.tamada.app.remote.PinGate
 import java.io.File
 import java.util.UUID
 
@@ -81,13 +82,25 @@ class EventStorage(private val context: Context) {
     }
 
     fun deleteEvent(eventId: String) {
+        loadAllEvents().firstOrNull { it.id == eventId }?.let { exportFile(it).delete() }
         File(eventsDir, "$eventId.json").delete()
     }
 
-    fun exportEventToFile(event: EventCard): File {
-        val exportDir = File(context.cacheDir, "updates").apply { mkdirs() }
+    private fun exportFile(event: EventCard): File {
         val safeName = event.title.replace(Regex("[^a-zA-Zа-яА-Я0-9_-]"), "_").take(32).ifBlank { "event" }
-        val file = File(exportDir, "tamada_${safeName}.json")
+        return File(File(context.cacheDir, "updates"), "tamada_${safeName}.json")
+    }
+
+    /** The PIN stays the same through the evening, so a restarted broadcast does not cut the remotes off. */
+    fun remotePin(eventId: String): String {
+        val stored = prefs.getString("remote_pin", null)?.split(':')
+        if (stored?.size == 2 && stored[0] == eventId) return stored[1]
+        return PinGate.newPin().also { prefs.edit().putString("remote_pin", "$eventId:$it").apply() }
+    }
+
+    fun exportEventToFile(event: EventCard): File {
+        val file = exportFile(event)
+        file.parentFile?.mkdirs()
         file.writeText(eventToJson(event).toString(2), Charsets.UTF_8)
         return file
     }
@@ -101,7 +114,7 @@ class EventStorage(private val context: Context) {
             updatedAtMs = System.currentTimeMillis(),
             // Voice and face samples stayed on the phone the card was exported from.
             guests = parsed.guests.map {
-                it.copy(voiceEnrolled = false, faceCaptured = false, voiceSamplePath = null, facePhotoPath = null)
+                it.withoutSamples()
             }
         )
         saveEvent(imported)
@@ -142,10 +155,40 @@ class EventStorage(private val context: Context) {
         } else {
             current.add(clean)
         }
+        writeGuestDirectory(current)
+    }
+
+    private fun writeGuestDirectory(guests: List<Guest>) {
         val arr = JSONArray()
-        current.forEach { arr.put(guestToJson(it)) }
+        guests.forEach { arr.put(guestToJson(it)) }
         runCatching { guestDirFile.writeAtomically(arr.toString(2)) }
     }
+
+    /**
+     * Erases the voice and face samples of [guests] who are in no remaining event; their names stay in the directory.
+     * @return ids of the guests whose samples are gone
+     */
+    fun forgetSamplesOf(guests: List<Guest>): Set<String> {
+        val stillInvited = loadAllEvents().flatMap { it.guests }.map { it.id }.toSet()
+        val gone = guests.filter { it.id !in stillInvited }
+        if (gone.isEmpty()) return emptySet()
+        val ids = gone.map { it.id }.toSet()
+        // The name decides too: a guest added by hand takes over the samples already on file for that name.
+        val (forgotten, kept) = loadGuestDirectory().partition { it.id in ids }
+        val inUse = (kept + loadAllEvents().flatMap { it.guests }).flatMap { it.samplePaths() }.toSet()
+        (gone + forgotten).flatMap { it.samplePaths() }.filter { it !in inUse }.forEach { File(it).delete() }
+        writeGuestDirectory(
+            loadGuestDirectory().map { g ->
+                if (g.id in ids && g.samplePaths().none { it in inUse }) g.withoutSamples() else g
+            }
+        )
+        return ids
+    }
+
+    private fun Guest.samplePaths() = listOfNotNull(voiceSamplePath, facePhotoPath)
+
+    private fun Guest.withoutSamples() =
+        copy(voiceEnrolled = false, faceCaptured = false, voiceSamplePath = null, facePhotoPath = null)
 
     // === JSON Serialization ===
 

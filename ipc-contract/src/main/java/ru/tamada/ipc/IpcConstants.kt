@@ -30,6 +30,8 @@ object IpcConstants {
         const val APPLAUSE = "applause"
         const val LAUGHTER = "laughter"
         const val CHEERS = "cheers"
+        const val CORRECT = "correct"
+        const val WRONG = "wrong"
     }
 
     /** Natural-language mood queries for Skaz's free background music library. */

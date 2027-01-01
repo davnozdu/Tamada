@@ -47,8 +47,7 @@ class AutoPhotographer(private val context: Context) {
         return runCatching {
             val bytes = Base64.decode(base64Jpeg, Base64.DEFAULT)
             if (bytes.isEmpty()) return@runCatching null
-            val safeEvent = eventId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
-            val dir = File(rootDir, safeEvent).apply { mkdirs() }
+            val dir = eventDir(eventId).apply { mkdirs() }
             val ts = System.currentTimeMillis()
             val fileName = "tamada_moment_${ts}.jpg"
             val file = File(dir, fileName)
@@ -83,9 +82,11 @@ class AutoPhotographer(private val context: Context) {
         }
     }
 
+    private fun eventDir(eventId: String) =
+        File(rootDir, eventId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" })
+
     fun listPhotos(eventId: String): List<File> {
-        val safeEvent = eventId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
-        val dir = File(rootDir, safeEvent)
+        val dir = eventDir(eventId)
         if (!dir.exists()) return emptyList()
         return dir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".jpg") }
@@ -95,5 +96,6 @@ class AutoPhotographer(private val context: Context) {
 
     fun clearPhotos(eventId: String) {
         listPhotos(eventId).forEach { runCatching { it.delete() } }
+        runCatching { eventDir(eventId).delete() }
     }
 }

@@ -11,6 +11,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import ru.tamada.app.audio.BuiltInSfx
 import ru.tamada.ipc.ISkazCallback
 import ru.tamada.ipc.ISkazService
 import ru.tamada.ipc.IpcConstants
@@ -36,12 +37,15 @@ class SkazIpcClient(private val context: Context) {
     private var isBound = false
     private var fallbackTts: TextToSpeech? = null
     private var fallbackReady = false
+    private val builtInSfx = BuiltInSfx(context)
 
     /** Voice for untagged Latin text: the first non-Russian language of the company. */
     var latinLanguageTag: String = "en-US"
 
     // Requests being spoken right now. A late "finished" of a cancelled line must not mute the next one.
     private val activeRequests = ConcurrentHashMap.newKeySet<String>()
+
+    private val queuedSfx = ConcurrentHashMap<String, String>()
 
     private val _connectionState = MutableStateFlow(IpcConnectionState.FALLBACK)
     val connectionState: StateFlow<IpcConnectionState> = _connectionState.asStateFlow()
@@ -159,18 +163,24 @@ class SkazIpcClient(private val context: Context) {
                 Log.e(TAG, "Skaz IPC call failed, falling back to local TTS", e)
             }
         }
-        return speakWithSystemTts(req.requestId, segments, interruptCurrent)
+        return speakWithSystemTts(req, segments)
     }
 
-    private fun speakWithSystemTts(requestId: String, segments: List<SpeechText.Segment>, interrupt: Boolean): Boolean {
-        val tts = fallbackTts?.takeIf { fallbackReady } ?: return false
+    private fun speakWithSystemTts(req: SkazSpeakRequest, segments: List<SpeechText.Segment>): Boolean {
+        val tts = fallbackTts?.takeIf { fallbackReady } ?: run {
+            req.preSfxId?.let { builtInSfx.play(it) }
+            return false
+        }
+        val requestId = req.requestId
         val parts = segments.flatMap { seg ->
             seg.text.chunked(TextToSpeech.getMaxSpeechInputLength() - 1).map { it to seg.languageTag }
         }
-        if (interrupt) {
+        if (req.interruptCurrent) {
             tts.stop()
+            builtInSfx.stop()
             markAllFinished()
         }
+        queueSfx(tts, req.preSfxId, "$requestId$BEFORE")
         parts.forEachIndexed { idx, (part, languageTag) ->
             // The language is captured per utterance, so queued lines keep their own voice.
             if (tts.setLanguage(Locale.forLanguageTag(languageTag)) < TextToSpeech.LANG_AVAILABLE) {
@@ -179,19 +189,33 @@ class SkazIpcClient(private val context: Context) {
             val utteranceId = if (idx == parts.lastIndex) "$requestId$LAST_PART" else "$requestId#$idx"
             tts.speak(part, TextToSpeech.QUEUE_ADD, null, utteranceId)
         }
+        queueSfx(tts, req.postSfxId, "$requestId$AFTER")
         return true
+    }
+
+    /** A pause in the speech queue keeps the sound in its place among the lines; the sound starts with the pause. */
+    private fun queueSfx(tts: TextToSpeech, sfxId: String?, utteranceId: String) {
+        val sound = BuiltInSfx.find(sfxId) ?: return
+        queuedSfx[utteranceId] = sound.id
+        tts.playSilentUtterance(sound.leadMs, TextToSpeech.QUEUE_ADD, utteranceId)
     }
 
     private val ttsProgress = object : UtteranceProgressListener() {
         private fun requestOf(utteranceId: String) = utteranceId.substringBefore('#')
 
-        override fun onStart(utteranceId: String) = markStarted(requestOf(utteranceId))
-
-        override fun onDone(utteranceId: String) {
-            if (utteranceId.endsWith(LAST_PART)) markFinished(requestOf(utteranceId))
+        override fun onStart(utteranceId: String) {
+            queuedSfx.remove(utteranceId)?.let { builtInSfx.play(it) }
+            markStarted(requestOf(utteranceId))
         }
 
-        override fun onStop(utteranceId: String, interrupted: Boolean) = markFinished(requestOf(utteranceId))
+        override fun onDone(utteranceId: String) {
+            if (utteranceId.endsWith(LAST_PART) || utteranceId.endsWith(AFTER)) markFinished(requestOf(utteranceId))
+        }
+
+        override fun onStop(utteranceId: String, interrupted: Boolean) {
+            queuedSfx.remove(utteranceId)
+            markFinished(requestOf(utteranceId))
+        }
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String) = markFinished(requestOf(utteranceId))
@@ -204,9 +228,10 @@ class SkazIpcClient(private val context: Context) {
 
     fun playSfx(sfxId: String, volume: Float = 0.9f) {
         try {
-            skazService?.playSfx(sfxId, volume)
+            skazService?.playSfx(sfxId, volume) ?: builtInSfx.play(sfxId, volume)
         } catch (e: Exception) {
             Log.w(TAG, "playSfx failed: ${e.message}")
+            builtInSfx.play(sfxId, volume)
         }
     }
 
@@ -248,11 +273,14 @@ class SkazIpcClient(private val context: Context) {
         } catch (_: Exception) {
         }
         fallbackTts?.stop()
+        queuedSfx.clear()
+        builtInSfx.stop()
         markAllFinished()
     }
 
     fun disconnect() {
         unbind()
+        builtInSfx.stop()
         fallbackTts?.shutdown()
         fallbackTts = null
         fallbackReady = false
@@ -281,6 +309,8 @@ class SkazIpcClient(private val context: Context) {
     companion object {
         private const val TAG = "SkazIpcClient"
         private const val LAST_PART = "#last"
+        private const val BEFORE = "#before"
+        private const val AFTER = "#after"
         private val RUSSIAN: Locale = Locale.forLanguageTag("ru-RU")
     }
 }

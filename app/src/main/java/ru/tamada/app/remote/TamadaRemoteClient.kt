@@ -12,6 +12,8 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
+class PinRefusedException(message: String) : java.io.IOException(message)
+
 data class RemoteHostStatus(
     val eventTitle: String = "",
     val isLive: Boolean = false,
@@ -67,7 +69,7 @@ class TamadaRemoteClient(private val context: Context) {
         discoveryListener = null
     }
 
-    suspend fun fetchStatus(hostAddress: String): Result<RemoteHostStatus> = withContext(Dispatchers.IO) {
+    suspend fun fetchStatus(hostAddress: String, pin: String): Result<RemoteHostStatus> = withContext(Dispatchers.IO) {
         val base = normalizeBase(hostAddress)
         if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес Хоста"))
         var conn: HttpURLConnection? = null
@@ -76,7 +78,9 @@ class TamadaRemoteClient(private val context: Context) {
                 requestMethod = "GET"
                 connectTimeout = 4_000
                 readTimeout = 5_000
+                setRequestProperty(TamadaRemoteServer.PIN_HEADER, pin)
             }
+            conn.requireEntry()
             val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             val json = JSONObject(raw)
             val guestsArr = json.optJSONArray("guests")
@@ -103,8 +107,16 @@ class TamadaRemoteClient(private val context: Context) {
         }
     }
 
+    private fun HttpURLConnection.requireEntry() {
+        when (responseCode) {
+            401 -> throw PinRefusedException("введите PIN с экрана Хоста (вкладка «Эфир»)")
+            429 -> throw PinRefusedException("слишком много неверных PIN, подождите минуту")
+        }
+    }
+
     suspend fun sendCommand(
         hostAddress: String,
+        pin: String,
         action: String,
         guestName: String? = null,
         value: String? = null
@@ -125,11 +137,13 @@ class TamadaRemoteClient(private val context: Context) {
                 connectTimeout = 4_000
                 readTimeout = 5_000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty(TamadaRemoteServer.PIN_HEADER, pin)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                 it.write(payload)
                 it.flush()
             }
+            conn.requireEntry()
             val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             val msg = runCatching { JSONObject(raw).optString("message", "OK") }.getOrDefault("OK")
             Result.success(msg)

@@ -49,6 +49,16 @@ object SpeechText {
         return (listOf(segment(head, byScript(head, latinLanguageTag))) + tagged).filterNotNull()
     }
 
+    /** The marks are for the voice: one language is shown plainly, several go one under another. */
+    fun forScreen(raw: String): String {
+        val languages = tagPattern.findAll(raw).map { it.groupValues[1].uppercase() }.toSet()
+        return if (languages.size <= 1) {
+            raw.replace(Regex("${tagPattern.pattern}\\s*", RegexOption.IGNORE_CASE), "")
+        } else {
+            raw.replace(Regex("\\s+/\\s+(?=${tagPattern.pattern})", RegexOption.IGNORE_CASE), "\n")
+        }
+    }
+
     private fun segment(raw: String, tag: String): Segment? {
         val text = clean(raw).trim(' ', '/', '|', '\n')
         return if (text.any { it.isLetterOrDigit() }) Segment(text, tag) else null

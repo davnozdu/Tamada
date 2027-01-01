@@ -43,6 +43,7 @@ import ru.tamada.app.domain.GameCompetitionMode
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.VoiceBattleshipEngine
+import ru.tamada.app.ipc.SpeechText
 import ru.tamada.app.ui.TamadaUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,6 +70,8 @@ fun GamesScreen(
     onClearBooks: () -> Unit,
     onSetCompetitionMode: (GameCompetitionMode) -> Unit,
     onSetPlayerCount: (Int) -> Unit,
+    onCyclePlayerLanguage: (seat: Int) -> Unit,
+    onListen: OnDeviceListener,
     onResetScoreboard: () -> Unit,
     onAnnounceWinner: () -> Unit,
     onToggleLanguage: (PartyLanguage) -> Unit,
@@ -81,7 +84,7 @@ fun GamesScreen(
     var secretRevealed by remember { mutableStateOf(false) }
     // Saveable: the dictation dialog is another app and may outlive this screen.
     var pendingSpeechLang by rememberSaveable { mutableStateOf<PartyLanguage?>(null) }
-    val dictate = rememberDictation { spoken -> onSpokenGameAnswer(spoken, pendingSpeechLang) }
+    val dictate = rememberDictation(onListen) { spoken -> onSpokenGameAnswer(spoken, pendingSpeechLang) }
     val bookPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -121,7 +124,7 @@ fun GamesScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text(card.prompt, style = MaterialTheme.typography.headlineSmall)
+                    Text(SpeechText.forScreen(card.prompt), style = MaterialTheme.typography.headlineSmall)
                     Text(
                         "Нажми ещё раз, чтобы спрятать карточку",
                         style = MaterialTheme.typography.bodySmall
@@ -209,6 +212,19 @@ fun GamesScreen(
                             OutlinedButton(onClick = { onSetPlayerCount(sb.playerCount + 1) }) { Text("+") }
                         }
                     }
+                    Text("Язык каждого игрока (нажмите, чтобы сменить):", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        sb.players.forEachIndexed { seat, name ->
+                            FilterChip(
+                                selected = seat == sb.currentPlayerIndex,
+                                onClick = { onCyclePlayerLanguage(seat) },
+                                label = { Text("$name: ${sb.playerLanguages[seat]?.label ?: "🌐 все языки"}") }
+                            )
+                        }
+                    }
                     Text(
                         "🎙 Сейчас отвечает: ${sb.activePlayerName} (чтобы не перебивать друг друга)",
                         style = MaterialTheme.typography.bodySmall,
@@ -279,7 +295,7 @@ fun GamesScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        card.prompt,
+                        SpeechText.forScreen(card.prompt),
                         style = MaterialTheme.typography.titleMedium
                     )
 
@@ -291,7 +307,7 @@ fun GamesScreen(
                             )
                         ) {
                             Text(
-                                "💡 ${card.answerOrHint}",
+                                "💡 ${SpeechText.forScreen(card.answerOrHint)}",
                                 modifier = Modifier.padding(12.dp),
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -330,7 +346,8 @@ fun GamesScreen(
                         }
                     }
 
-                    val activeLangs = state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
+                    val activeLangs = sb.activePlayerLanguage?.let { listOf(it) }
+                        ?: state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
                     if (activeLangs.size == 1) {
                         val lang = activeLangs.first()
                         Button(

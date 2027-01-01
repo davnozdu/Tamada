@@ -33,12 +33,15 @@ class TamadaRemoteServer(
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
+    /** @param pin what a remote has to send along: anyone on the same Wi-Fi can reach this port. */
     fun start(
         scope: CoroutineScope,
+        pin: String,
         statusJsonProvider: () -> String,
         onCommand: suspend (JSONObject) -> String
     ): String {
         stop()
+        val gate = PinGate(pin)
         val ip = getLocalIpv4Address() ?: "127.0.0.1"
         serverJob = scope.launch(Dispatchers.IO) {
             var listening: ServerSocket? = null
@@ -61,7 +64,7 @@ class TamadaRemoteServer(
                     launch(Dispatchers.IO) {
                         // One broken or silent client must never take the Host app down.
                         try {
-                            handleClient(client, statusJsonProvider, onCommand)
+                            handleClient(client, gate, statusJsonProvider, onCommand)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -82,6 +85,7 @@ class TamadaRemoteServer(
 
     private suspend fun handleClient(
         socket: java.net.Socket,
+        gate: PinGate,
         statusJsonProvider: () -> String,
         onCommand: suspend (JSONObject) -> String
     ) {
@@ -94,12 +98,14 @@ class TamadaRemoteServer(
             val path = parts.getOrElse(1) { "/" }.substringBefore("?")
 
             var contentLength = 0
+            var sentPin: String? = null
             while (true) {
                 val header = readHeaderLine(input) ?: break
                 if (header.isEmpty()) break
                 if (header.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
                 }
+                if (header.startsWith("$PIN_HEADER:", ignoreCase = true)) sentPin = header.substringAfter(":").trim()
             }
 
             // Content-Length counts BYTES: Cyrillic letters take two each, so the body is read as bytes.
@@ -112,7 +118,9 @@ class TamadaRemoteServer(
             }
             val bodyStr = String(body, 0, totalRead, Charsets.UTF_8)
 
+            val entry = gate.check(s.inetAddress?.hostAddress.orEmpty(), sentPin, System.currentTimeMillis())
             val responseJson = when {
+                entry != PinGate.Entry.ALLOWED -> """{"ok":false}"""
                 method == "GET" && path == "/status" -> statusJsonProvider()
                 method == "POST" && path == "/command" -> {
                     val cmd = runCatching { JSONObject(bodyStr) }.getOrDefault(JSONObject())
@@ -122,7 +130,7 @@ class TamadaRemoteServer(
             }
 
             val bytes = responseJson.toByteArray(Charsets.UTF_8)
-            val http = "HTTP/1.1 200 OK\r\n" +
+            val http = "HTTP/1.1 ${entry.httpStatus}\r\n" +
                 "Content-Type: application/json; charset=utf-8\r\n" +
                 "Content-Length: ${bytes.size}\r\n" +
                 "Connection: close\r\n\r\n"
@@ -182,6 +190,7 @@ class TamadaRemoteServer(
         private const val MAX_BODY_BYTES = 32_768
         private const val MAX_HEADER_BYTES = 8_192
         const val DEFAULT_PORT = 8765
+        const val PIN_HEADER = "X-Tamada-Pin"
         const val SERVICE_TYPE = "_tamada._tcp."
 
         /** Interfaces another phone in the room can reach: Wi-Fi, hotspot, Ethernet. Mobile data is not one. */

@@ -20,8 +20,14 @@ data class GameScoreboardState(
     val teamScore: Int = 0,
     val phoneScore: Int = 0,
     val roundsPlayed: Int = 0,
-    val targetRounds: Int = 10
+    val targetRounds: Int = 10,
+    /** Seat number to the language that player hears and answers in; empty seats use the languages of the table. */
+    val playerLanguages: Map<Int, PartyLanguage> = emptyMap()
 ) {
+    /** The language of whoever answers now, when players take turns and have chosen one. */
+    val activePlayerLanguage: PartyLanguage?
+        get() = if (mode == GameCompetitionMode.INDIVIDUAL_TURNS) playerLanguages[currentPlayerIndex] else null
+
     val activePlayerName: String
         get() = players.getOrElse(currentPlayerIndex.coerceIn(0, (players.size - 1).coerceAtLeast(0))) { "Игрок 1" }
 

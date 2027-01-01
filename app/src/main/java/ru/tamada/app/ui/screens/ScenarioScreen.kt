@@ -42,11 +42,12 @@ fun ScenarioScreen(
     onUpdateScenario: (ScenarioSettings) -> Unit,
     onUpdateSoloProfile: (SoloProfile) -> Unit,
     onDictatedSoloInfo: (String) -> Unit,
+    onListen: OnDeviceListener,
     onGenerateScenario: () -> Unit
 ) {
     val sc = state.plan.scenario
     val sp = state.soloProfile
-    val dictate = rememberDictation(onDictatedSoloInfo)
+    val dictate = rememberDictation(onListen, long = true, onText = onDictatedSoloInfo)
 
     Column(
         modifier = Modifier

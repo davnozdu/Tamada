@@ -32,7 +32,7 @@ class RemoteServerTest {
 
     @Before
     fun setUp() {
-        server.start(scope, { """{"eventTitle":"Новый год"}""" }) { cmd ->
+        server.start(scope, PIN, { """{"eventTitle":"Новый год"}""" }) { cmd ->
             received.set(cmd)
             if (cmd.optString("action") == "boom") error("handler failed")
             """{"ok":true,"message":"Объявили"}"""
@@ -54,14 +54,24 @@ class RemoteServerTest {
         error("server did not start")
     }
 
-    private fun post(body: String): Pair<Int, String> {
+    private fun post(body: String, pin: String? = PIN): Pair<Int, String> {
         val c = (URL("http://127.0.0.1:$port/command").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 2000; readTimeout = 3000
         }
+        if (pin != null) c.setRequestProperty(TamadaRemoteServer.PIN_HEADER, pin)
         c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         val code = c.responseCode
         val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
         return code to text
+    }
+
+    @Test
+    fun strangersWithoutThePinAreNotObeyed() {
+        assertEquals(401, post("""{"action":"toast"}""", pin = null).first)
+        assertEquals(401, post("""{"action":"toast"}""", pin = "0000").first)
+        assertNull(received.get())
+        assertEquals(200, post("""{"action":"toast"}""").first)
+        assertEquals("toast", received.get()?.optString("action"))
     }
 
     @Test
@@ -92,7 +102,12 @@ class RemoteServerTest {
     @Test
     fun webPagesAreNotGivenCrossOriginAccess() {
         val c = URL("http://127.0.0.1:$port/status").openConnection() as HttpURLConnection
+        c.setRequestProperty(TamadaRemoteServer.PIN_HEADER, PIN)
         c.inputStream.close()
         assertFalse(c.headerFields.keys.any { it.equals("Access-Control-Allow-Origin", ignoreCase = true) })
+    }
+
+    private companion object {
+        const val PIN = "4271"
     }
 }

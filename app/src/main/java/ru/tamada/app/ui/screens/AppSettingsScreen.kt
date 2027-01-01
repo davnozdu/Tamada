@@ -21,6 +21,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.llm.ReasoningEffort
+import ru.tamada.app.speech.OnDeviceSpeech
 import ru.tamada.app.telegram.TelegramDiscoveredChat
 import ru.tamada.app.ui.TamadaUiState
 
@@ -66,7 +68,11 @@ fun AppSettingsScreen(
     onInstallUpdate: () -> Unit,
     onUpdatePlexUrl: (String) -> Unit,
     onUpdatePlexToken: (String) -> Unit,
-    onTestPlex: () -> Unit
+    onTestPlex: () -> Unit,
+    speechModelMegabytes: Long,
+    onDownloadSpeechModel: () -> Unit,
+    onCancelSpeechModel: () -> Unit,
+    onDeleteSpeechModel: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -310,6 +316,42 @@ fun AppSettingsScreen(
                 }
                 SettingsIpcRow("Skaz (Голос + Freesound + Музыка)", state.skazState)
                 SettingsIpcRow("Рая (Уши + STT + LLM)", state.rayaState)
+            }
+        }
+
+        // Speech recognition inside Tamada
+        if (state.speechModel != OnDeviceSpeech.State.Unsupported) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🎙 Распознавание речи без интернета", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Ответы в викторинах на русском, английском, чешском, немецком и нидерландском. Звук не покидает телефон. Без этой модели Тамада пользуется голосовым вводом телефона.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    when (val speech = state.speechModel) {
+                        is OnDeviceSpeech.State.Absent -> {
+                            speech.problem?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall) }
+                            Button(onClick = onDownloadSpeechModel) { Text("Скачать ($speechModelMegabytes МБ, лучше по Wi-Fi)") }
+                        }
+                        is OnDeviceSpeech.State.Downloading -> {
+                            Text("Загружаем: ${speech.percent} %", style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator(progress = { speech.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(onClick = onCancelSpeechModel) { Text("Остановить") }
+                        }
+                        OnDeviceSpeech.State.Ready -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("🟢 Установлено", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            DeleteButton(
+                                question = "Удалить модель распознавания?",
+                                explanation = "Освободится $speechModelMegabytes МБ. Модель можно скачать снова.",
+                                onConfirmed = onDeleteSpeechModel
+                            )
+                        }
+                        OnDeviceSpeech.State.Unsupported -> Unit
+                    }
+                }
             }
         }
 

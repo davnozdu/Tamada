@@ -62,6 +62,13 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        // On-device speech recognition needs a fast 64-bit phone; the other builds would add 80 MB for nothing.
+        jniLibs.excludes += listOf("x86", "x86_64", "armeabi-v7a").flatMap {
+            listOf("lib/$it/libsherpa-onnx-jni.so", "lib/$it/libonnxruntime.so")
+        }
+    }
+
     testOptions {
         // android.util.Log etc. are no-op stubs in local JVM tests
         unitTests.isReturnDefaultValues = true
@@ -93,6 +100,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.mediapipe.tasks.vision)
+    implementation("com.k2fsa.sherpa.onnx:sherpa-onnx-static-link-onnxruntime:${libs.versions.sherpaOnnx.get()}@aar")
 
     debugImplementation(libs.androidx.ui.tooling)
 
