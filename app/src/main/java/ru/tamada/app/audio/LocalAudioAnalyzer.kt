@@ -133,6 +133,13 @@ class LocalAudioAnalyzer {
         recordJob = null
     }
 
+    /** Returns when the microphone is free for somebody else. */
+    suspend fun stopAndRelease() {
+        val job = recordJob
+        stop()
+        job?.join()
+    }
+
     companion object {
         private const val TAG = "LocalAudioAnalyzer"
         private const val RETRY_MS = 3_000L

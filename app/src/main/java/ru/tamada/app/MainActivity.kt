@@ -268,10 +268,9 @@ class MainActivity : ComponentActivity() {
                                     onUpdatePlexUrl = vm::updatePlexServerUrl,
                                     onUpdatePlexToken = vm::updatePlexToken,
                                     onTestPlex = vm::testPlexConnection,
-                                    speechModelMegabytes = vm.speechModelMegabytes,
-                                    onDownloadSpeechModel = vm::downloadSpeechModel,
-                                    onCancelSpeechModel = vm::cancelSpeechModelDownload,
-                                    onDeleteSpeechModel = vm::deleteSpeechModel
+                                    onDownloadSpeech = vm::downloadSpeech,
+                                    onCancelSpeechDownload = vm::cancelSpeechDownload,
+                                    onDeleteSpeech = vm::deleteSpeech
                                 )
                             }
                         }

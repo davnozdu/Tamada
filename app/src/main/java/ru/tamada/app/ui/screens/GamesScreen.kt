@@ -44,6 +44,7 @@ import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.VoiceBattleshipEngine
 import ru.tamada.app.ipc.SpeechText
+import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.ui.TamadaUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -348,6 +349,13 @@ fun GamesScreen(
 
                     val activeLangs = sb.activePlayerLanguage?.let { listOf(it) }
                         ?: state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
+                    val speech = state.speechModels
+                    if (speech.isSupported && activeLangs.any { SpeechPack.of(it.bcp47) !in speech.ready }) {
+                        Text(
+                            "Чтобы Тамада сам слышал ответы без интернета, скачайте языки в ⚙️ Настройках → «Распознавание речи».",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     if (activeLangs.size == 1) {
                         val lang = activeLangs.first()
                         Button(

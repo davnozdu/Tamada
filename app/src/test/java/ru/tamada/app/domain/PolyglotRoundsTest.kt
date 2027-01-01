@@ -39,7 +39,7 @@ class PolyglotRoundsTest {
         }
     }
 
-    /** What Whisper small and Parakeet v3 really wrote for spoken answers. */
+    /** What speech recognizers really wrote for spoken answers. */
     @Test
     fun slipsOfSpeechRecognitionAreForgiven() {
         assertEquals(AnswerVerdict.CORRECT, verdict("canberra", "Канбира"))
@@ -80,6 +80,16 @@ class PolyglotRoundsTest {
     fun beliefIsUnderstoodInEveryLanguage() {
         val yes = listOf("верю", "I believe it", "věřím tomu", "das glaube ich", "dat klopt", "it's true")
         val no = listOf("не верю", "I don't believe it", "I do not believe it", "nevěřím tomu", "není pravda", "das glaube ich nicht", "stimmt nicht", "dat klopt niet", "dat geloof ik niet")
+        val longer = mapOf(
+            true to listOf("Думаю, что это правда.", "I think it's true.", "Правильно.", "Ano, věřím.", "Не знаю, наверное, правда.", "Не думаю, что это ложь.", "It's not a lie."),
+            false to listOf(
+                "Не думаю, что это правда.", "Это не совсем правда.", "Неверно.", "Неверю.", "Не верится.", "Врёшь!", "I don't think it's true.",
+                "It's not really true.", "That's wrong.", "Není to pravda.", "Nemyslím si, že je to pravda.", "Je to nesmysl.",
+                "Das ist nicht ganz richtig.", "Das ist gelogen.", "Ich glaube nicht, dass das stimmt.", "Ik denk niet dat het klopt.",
+                "Я не знаю, это ложь.", "Ich weiß nicht, falsch.", "Нет, не правда."
+            )
+        )
+        longer.forEach { (belief, phrases) -> phrases.forEach { assertEquals(it, belief, OfflineAnswerJudge.belief(it)) } }
         yes.forEach { assertEquals(it, AnswerVerdict.CORRECT, verdict("octopus", it)); assertEquals(it, AnswerVerdict.WRONG, verdict("brain", it)) }
         no.forEach { assertEquals(it, AnswerVerdict.WRONG, verdict("octopus", it)); assertEquals(it, AnswerVerdict.CORRECT, verdict("brain", it)) }
     }

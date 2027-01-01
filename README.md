@@ -40,9 +40,8 @@
 
 ## Сторонние компоненты
 
-- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — запуск моделей речи; берётся из GitHub Releases проекта при сборке.
-- [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) — `app/src/main/assets/silero_vad.onnx`.
-- [Whisper small](https://github.com/openai/whisper) (MIT) — скачивается на телефон по кнопке в Настройках.
+- [TinyASR](https://github.com/dkaraush/tinyasr) от Telegram (Apache-2.0, текст лицензии в `app/src/main/assets/licenses`) — распознавание речи; библиотека собрана скриптом `tools/build_speech.sh`, модели скачиваются на телефон по кнопке в Настройках.
+- [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) — скачивается вместе с моделями TinyASR.
 - Звуковые эффекты `res/raw/sfx_*` синтезированы скриптом `tools/make_sfx.py`.
 
 ## Сборка

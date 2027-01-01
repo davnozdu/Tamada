@@ -6,134 +6,152 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
-import com.k2fsa.sherpa.onnx.SileroVadModelConfig
-import com.k2fsa.sherpa.onnx.Vad
-import com.k2fsa.sherpa.onnx.VadModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executors
 
 /** Speech recognition inside Tamada: no internet, no Google app, and the sound never leaves the phone. */
-class OnDeviceSpeech(private val context: Context) {
-    sealed interface State {
-        /** The library is packed for 64-bit ARM only; on others the phone's own dictation is used. */
-        data object Unsupported : State
-        data class Absent(val problem: String? = null) : State
-        data class Downloading(val percent: Int) : State
-        data object Ready : State
-    }
-
-    enum class Phase { LISTENING, RECOGNIZING }
-
-    private val model = SpeechModel(File(context.filesDir, "speech_model"))
-    private val whisper = WhisperEngine(model)
-
-    private val _state = MutableStateFlow(
-        when {
-            "arm64-v8a" !in Build.SUPPORTED_ABIS -> State.Unsupported
-            model.isReady() -> State.Ready
-            else -> State.Absent()
-        }
+class OnDeviceSpeech(context: Context) {
+    data class Models(
+        /** The library is built for 64-bit ARM only; other phones use their own dictation. */
+        val isSupported: Boolean = false,
+        val ready: Set<SpeechPack> = emptySet(),
+        val downloading: SpeechPack? = null,
+        val percent: Int = 0,
+        val problem: String? = null
     )
-    val state: StateFlow<State> = _state.asStateFlow()
 
-    val downloadMegabytes: Long get() = model.totalBytes / SpeechModel.MB
+    private val files = SpeechFiles(File(context.filesDir, "speech"))
+
+    // The library wants one thread, and it moves that thread to the fast cores for good.
+    private val thread = Executors.newSingleThreadExecutor { Thread(it, "speech") }
+    private val onSpeechThread = thread.asCoroutineDispatcher()
+    private var loaded: Pair<SpeechPack, NativeSpeech>? = null
+
+    private val _models = MutableStateFlow(
+        Models(isSupported = "arm64-v8a" in Build.SUPPORTED_ABIS, ready = readyPacks())
+    )
+    val models: StateFlow<Models> = _models.asStateFlow()
 
     @Volatile
     private var finishNow = false
 
-    suspend fun download() = withContext(Dispatchers.IO) {
-        if (_state.value !is State.Absent) return@withContext
-        _state.value = State.Downloading(0)
+    private fun readyPacks() = SpeechPack.entries.filter { files.isReady(it.files) }.toSet()
+
+    suspend fun download(packs: List<SpeechPack>) = withContext(Dispatchers.IO) {
         try {
-            model.download { done -> _state.value = State.Downloading((done * 100 / model.totalBytes).toInt()) }
-            _state.value = State.Ready
+            packs.filter { it !in _models.value.ready }.forEach { pack ->
+                _models.update { it.copy(downloading = pack, percent = 0, problem = null) }
+                val total = pack.files.sumOf { it.packedBytes }
+                files.download(pack.files) { done ->
+                    _models.update { it.copy(percent = (done * 100 / total).toInt()) }
+                }
+                _models.update { it.copy(ready = readyPacks()) }
+            }
         } catch (e: CancellationException) {
-            _state.value = State.Absent("Загрузка остановлена, продолжится с этого места")
             throw e
         } catch (e: Exception) {
-            _state.value = State.Absent(e.message ?: "нет связи")
+            _models.update { it.copy(problem = e.message ?: "нет связи") }
+        } finally {
+            _models.update { it.copy(downloading = null) }
         }
     }
 
-    suspend fun delete() = withContext(Dispatchers.IO) {
-        whisper.release()
-        model.delete()
-        if (_state.value != State.Unsupported) _state.value = State.Absent()
+    suspend fun delete(pack: SpeechPack) = withContext(onSpeechThread) {
+        if (loaded?.first == pack) unload()
+        files.delete(pack.file)
+        val left = readyPacks()
+        // A download in progress counts on the common file too.
+        if (left.isEmpty() && _models.value.downloading == null) files.delete(SpeechFile.VAD)
+        _models.update { it.copy(ready = left) }
     }
 
-    /** Stops listening and recognizes what has been said so far. */
+    /** Stops listening and takes what has been said so far. */
     fun finish() {
         finishNow = true
     }
 
-    fun release() = whisper.release()
+    /** Gives the memory of the model back once the current recognition is over. */
+    fun release() {
+        thread.execute { unload() }
+    }
+
+    /** The object cannot be used afterwards. */
+    fun close() {
+        release()
+        thread.shutdown()
+    }
+
+    private fun unload() {
+        loaded?.second?.close()
+        loaded = null
+    }
+
+    private fun model(pack: SpeechPack): NativeSpeech {
+        loaded?.let { (ready, native) -> if (ready == pack) return native }
+        unload()
+        return NativeSpeech(files.path(pack.file), files.path(SpeechFile.VAD)).also { loaded = pack to it }
+    }
 
     /**
-     * Listens until the speaker pauses and returns what was said; empty when nobody spoke.
+     * Listens until the speaker has finished and returns what was said; empty when nobody spoke.
      * @param languageTag such as "cs-CZ"
      * @param long a story with pauses for thought instead of a short answer
+     * @param onHeard the words so far, for the screen
      */
-    suspend fun listen(languageTag: String, long: Boolean, onPhase: (Phase) -> Unit): String =
-        withContext(Dispatchers.IO) {
+    suspend fun listen(languageTag: String, long: Boolean, onHeard: (String) -> Unit): String =
+        withContext(onSpeechThread) {
+            val pack = SpeechPack.of(languageTag) ?: throw IOException("язык $languageTag не поддерживается")
             finishNow = false
-            onPhase(Phase.LISTENING)
-            val samples = record(if (long) EndOfSpeech(2_500, 28_000) else EndOfSpeech(900, 8_000))
-            if (samples.isEmpty()) return@withContext ""
-            onPhase(Phase.RECOGNIZING)
-            whisper.recognize(samples, languageTag.substringBefore('-'))
+            val recorder = startRecorder()
+            try {
+                val chunk = ShortArray(NativeSpeech.RATE / 10)
+                model(pack).listen(
+                    language = languageTag.substringBefore('-').lowercase(),
+                    end = if (long) EndOfSpeech.ofStory() else EndOfSpeech.ofAnswer(),
+                    onHeard = onHeard
+                ) {
+                    currentCoroutineContext().ensureActive()
+                    if (finishNow) null else recorder.nextChunk(chunk)
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                recorder.release()
+            }
         }
 
     @SuppressLint("MissingPermission")
-    private suspend fun record(end: EndOfSpeech): FloatArray {
-        val minBuffer = AudioRecord.getMinBufferSize(
-            EndOfSpeech.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-        )
+    private fun startRecorder(): AudioRecord {
+        // Three seconds of room: speech goes on while the model is being loaded.
         val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION, EndOfSpeech.RATE,
-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, EndOfSpeech.RATE)
+            MediaRecorder.AudioSource.VOICE_RECOGNITION, NativeSpeech.RATE,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, NativeSpeech.RATE * 2 * 3
         )
-        var vad: Vad? = null
-        try {
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) throw IOException("нет доступа к микрофону")
-            vad = Vad(
-                context.assets,
-                VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(model = "silero_vad.onnx"))
-            )
-            recorder.startRecording()
-            val heard = ArrayList<FloatArray>()
-            val chunk = ShortArray(EndOfSpeech.WINDOW)
-            while (!finishNow) {
-                currentCoroutineContext().ensureActive()
-                var filled = 0
-                while (filled < chunk.size) {
-                    val n = recorder.read(chunk, filled, chunk.size - filled)
-                    if (n <= 0) throw IOException("микрофон занят другим приложением")
-                    filled += n
-                }
-                val window = FloatArray(chunk.size) { chunk[it] / 32768f }
-                heard += window
-                when (end.onWindow(vad.compute(window))) {
-                    EndOfSpeech.Verdict.LISTENING -> Unit
-                    EndOfSpeech.Verdict.FINISHED -> break
-                    EndOfSpeech.Verdict.NOBODY_SPOKE -> return FloatArray(0)
-                }
-            }
-            val start = end.speechStart ?: return FloatArray(0)
-            val all = FloatArray(heard.size * EndOfSpeech.WINDOW)
-            heard.forEachIndexed { i, window -> window.copyInto(all, i * EndOfSpeech.WINDOW) }
-            return all.copyOfRange(start, all.size)
-        } finally {
-            runCatching { recorder.stop() }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
-            vad?.release()
+            throw IOException("нет доступа к микрофону")
         }
+        recorder.startRecording()
+        return recorder
+    }
+
+    private fun AudioRecord.nextChunk(chunk: ShortArray): FloatArray {
+        var filled = 0
+        while (filled < chunk.size) {
+            val n = read(chunk, filled, chunk.size - filled)
+            if (n <= 0) throw IOException("микрофон занят другим приложением")
+            filled += n
+        }
+        return FloatArray(chunk.size) { chunk[it] / 32768f }
     }
 }

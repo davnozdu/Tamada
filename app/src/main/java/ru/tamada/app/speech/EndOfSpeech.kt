@@ -1,44 +1,36 @@
 package ru.tamada.app.speech
 
-/** Decides from the "is this speech" probability of each [WINDOW] of sound when a person has finished. */
-internal class EndOfSpeech(private val pauseMs: Int, private val longestMs: Int) {
+/**
+ * Decides when a person has finished, from the words heard so far.
+ * @param sentenceMs the pause after a sentence the recognizer itself took for finished
+ * @param stillMs the pause when it expects the speaker to go on
+ * @param longestMs the limit from the first word: in a noisy room words may never stop coming
+ */
+internal class EndOfSpeech(private val sentenceMs: Int, private val stillMs: Int, private val longestMs: Int) {
     enum class Verdict { LISTENING, FINISHED, NOBODY_SPOKE }
 
-    private var windows = 0
-    private var voiced = 0
-    private var silentInRow = 0
+    private var heard = ""
+    private var changedAtMs = 0
+    private var firstWordAtMs: Int? = null
 
-    /** Index of the first sample worth recognizing; null until somebody speaks. */
-    var speechStart: Int? = null
-        private set
-
-    fun onWindow(speechProbability: Float): Verdict {
-        windows++
-        if (speechStart == null) {
-            voiced = if (speechProbability >= SPEECH) voiced + 1 else 0
-            // One loud clink of a glass is not an answer.
-            if (voiced >= WINDOWS_TO_START) {
-                speechStart = ((windows - voiced) * WINDOW - LEAD_IN).coerceAtLeast(0)
-            } else if (ms(windows) >= NOBODY_MS) {
-                return Verdict.NOBODY_SPOKE
-            }
-            return Verdict.LISTENING
+    fun onHeard(nowMs: Int, text: String, isSettled: Boolean): Verdict {
+        if (text != heard) {
+            heard = text
+            changedAtMs = nowMs
         }
-        silentInRow = if (speechProbability < SILENCE) silentInRow + 1 else 0
-        val spokenMs = ms(windows) - speechStart!! * 1000 / RATE
-        return if (ms(silentInRow) >= pauseMs || spokenMs >= longestMs) Verdict.FINISHED else Verdict.LISTENING
+        if (text.isEmpty()) return if (nowMs >= NOBODY_MS) Verdict.NOBODY_SPOKE else Verdict.LISTENING
+        val first = firstWordAtMs ?: nowMs.also { firstWordAtMs = it }
+        val pause = nowMs - changedAtMs
+        val isOver = pause >= (if (isSettled) sentenceMs else stillMs) || nowMs - first >= longestMs
+        return if (isOver) Verdict.FINISHED else Verdict.LISTENING
     }
 
-    private fun ms(windows: Int) = windows * WINDOW * 1000 / RATE
-
     companion object {
-        const val RATE = 16_000
-        const val WINDOW = 512
         const val NOBODY_MS = 8_000
-        private const val SPEECH = 0.5f
-        private const val SILENCE = 0.35f
-        private const val WINDOWS_TO_START = 3
-        /** The quiet beginning of a word comes before the detector is sure. */
-        private const val LEAD_IN = RATE * 3 / 10
+
+        fun ofAnswer() = EndOfSpeech(sentenceMs = 500, stillMs = 2_000, longestMs = 10_000)
+
+        /** A story: people stop to think in the middle of it. */
+        fun ofStory() = EndOfSpeech(sentenceMs = 3_000, stillMs = 4_000, longestMs = 90_000)
     }
 }

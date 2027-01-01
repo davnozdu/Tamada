@@ -1,14 +1,17 @@
 package ru.tamada.app.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -90,6 +93,7 @@ import ru.tamada.app.llm.ReasoningEffort
 import ru.tamada.app.remote.TamadaBluetoothServer
 import ru.tamada.app.remote.TamadaRemoteServer
 import ru.tamada.app.speech.OnDeviceSpeech
+import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.storage.CustomGamesStorage
 import ru.tamada.app.storage.EventStorage
 import ru.tamada.app.storage.KnowledgeSourceManager
@@ -108,7 +112,7 @@ import ru.tamada.app.vision.LocalNeuralVisionEngine
 import ru.tamada.app.vision.LocalVisionMetrics
 
 /** The microphone dialog of Tamada's own recognizer. */
-data class Dictation(val hint: String, val phase: OnDeviceSpeech.Phase = OnDeviceSpeech.Phase.LISTENING)
+data class Dictation(val hint: String, val heard: String = "")
 
 data class TamadaUiState(
     val activeEventId: String = "",
@@ -170,7 +174,7 @@ data class TamadaUiState(
     val telegramDiceRolls: Map<String, Int> = emptyMap(),
     val hostRemoteAddress: String? = null,
     val hostRemotePin: String = "",
-    val speechModel: OnDeviceSpeech.State = OnDeviceSpeech.State.Unsupported,
+    val speechModels: OnDeviceSpeech.Models = OnDeviceSpeech.Models(),
     val dictation: Dictation? = null,
     val hostBluetoothActive: Boolean = false,
     val cameraZoomRatio: Float = 1f,
@@ -226,7 +230,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private var speechDownloadJob: Job? = null
     private var dictationJob: Job? = null
     private var speechReleaseJob: Job? = null
-    val speechModelMegabytes: Long get() = onDeviceSpeech.downloadMegabytes
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
     private val localAudioAnalyzer = LocalAudioAnalyzer()
@@ -361,6 +364,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val diceRollers = mutableMapOf<String, String>()
 
     init {
+        selectGameCategory(null)
         skazClient.connect()
         rayaClient.connect()
 
@@ -370,7 +374,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            onDeviceSpeech.state.collect { model -> _uiState.update { it.copy(speechModel = model) } }
+            onDeviceSpeech.models.collect { models -> _uiState.update { it.copy(speechModels = models) } }
         }
         viewModelScope.launch {
             skazClient.isSpeaking.collect { speaking ->
@@ -379,18 +383,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 localAudioAnalyzer.setPausedForSpeech(speaking)
                 if (!speaking) lastHostSpeechAtMs = System.currentTimeMillis()
                 applyMusicVolume()
-                if (_uiState.value.isLive) {
-                    if (speaking) rayaClient.stopListening() else rayaClient.startListening()
-                }
+                letRayaListen()
             }
         }
         viewModelScope.launch {
             rayaClient.connectionState.collect { st ->
                 _uiState.update { it.copy(rayaState = st) }
                 // Raya may appear (or come back after an update) in the middle of the party.
-                if (st == IpcConnectionState.CONNECTED && _uiState.value.isLive && !_uiState.value.isSpeaking) {
-                    rayaClient.startListening()
-                }
+                if (st == IpcConnectionState.CONNECTED) letRayaListen()
             }
         }
         viewModelScope.launch {
@@ -438,6 +438,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isMusicPlaying = false) }
             }
         }
+    }
+
+    /** Raya hears the party except for the host's own voice and the answers Tamada listens to itself. */
+    private fun letRayaListen() {
+        val st = _uiState.value
+        if (!st.isLive) return
+        if (st.isSpeaking || st.dictation != null) rayaClient.stopListening() else rayaClient.startListening()
     }
 
     private fun isSoloEvening(state: TamadaUiState = _uiState.value): Boolean =
@@ -833,6 +840,16 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeGameCard = it.activeGameCard?.inLanguages(languagesInPlay(it))) }
     }
 
+    /** A Russian-only round on the screen gives way to one that the players understand. */
+    private fun onPlayerLanguagesChanged() {
+        relabelActiveCard()
+        val st = _uiState.value
+        val card = st.activeGameCard ?: return
+        if (card.polyglot != null || st.showGameAnswer || !needsTranslation(card.prompt, languagesInPlay(st))) return
+        val next = availableCards(st.selectedGameCategory).firstOrNull { it.polyglot != null && it.id !in playedGameCardIds }
+        if (next != null) _uiState.update { it.copy(activeGameCard = next) }
+    }
+
     fun cyclePlayerLanguage(seat: Int) {
         _uiState.update { st ->
             val now = st.scoreboard.playerLanguages[seat]
@@ -840,7 +857,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val next = all[(now?.let { all.indexOf(it) + 1 } ?: 0) % all.size]
             st.copy(scoreboard = st.scoreboard.copy(playerLanguages = st.scoreboard.playerLanguages + (seat to next)))
         }
-        relabelActiveCard()
+        onPlayerLanguagesChanged()
     }
 
     fun selectGameCategory(category: GameCategory?) {
@@ -1122,7 +1139,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
         }
-        relabelActiveCard()
+        onPlayerLanguagesChanged()
         persistActiveEvent()
     }
 
@@ -2848,7 +2865,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateScenario(scenario: ScenarioSettings) {
+        val languagesChanged = scenario.languages != _uiState.value.plan.scenario.languages
         _uiState.update { it.copy(plan = it.plan.copy(scenario = scenario)) }
+        if (languagesChanged) onPlayerLanguagesChanged()
         persistActiveEvent()
     }
 
@@ -3808,7 +3827,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         partyTickerJob = null
         hostLineJob?.cancel()
         cancelDictation()
-        PartyService.stop(appContext)
+        PartyService.stop()
         remoteServer.stop()
         bluetoothServer.stop()
         localAudioAnalyzer.stop()
@@ -3831,38 +3850,42 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     // === Speech recognition inside Tamada ===
 
-    fun downloadSpeechModel() {
+    fun downloadSpeech(packs: List<SpeechPack>) {
         if (speechDownloadJob?.isActive == true) return
-        speechDownloadJob = viewModelScope.launch { onDeviceSpeech.download() }
+        speechDownloadJob = viewModelScope.launch { onDeviceSpeech.download(packs) }
     }
 
-    fun cancelSpeechModelDownload() {
+    fun cancelSpeechDownload() {
         speechDownloadJob?.cancel()
     }
 
-    fun deleteSpeechModel() {
+    fun deleteSpeech(pack: SpeechPack) {
         cancelDictation()
-        viewModelScope.launch { onDeviceSpeech.delete() }
+        viewModelScope.launch { onDeviceSpeech.delete(pack) }
     }
 
     /**
      * Listens with Tamada's own recognizer.
-     * @return false when its model is not on the phone, so the caller opens the phone's dictation
+     * @return false without a model for the language or the microphone, so the caller opens the phone's dictation
      */
     fun listenOnDevice(languageTag: String, hint: String, long: Boolean, onText: (String) -> Unit): Boolean {
-        if (_uiState.value.speechModel != OnDeviceSpeech.State.Ready) return false
+        val models = _uiState.value.speechModels
+        if (!models.isSupported || SpeechPack.of(languageTag) !in models.ready) return false
+        val mayListen = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
+        if (mayListen != PackageManager.PERMISSION_GRANTED) return false
         if (dictationJob?.isActive == true) return true
         speechReleaseJob?.cancel()
         _uiState.update { it.copy(dictation = Dictation(hint)) }
         applyMusicVolume()
         dictationJob = viewModelScope.launch {
-            // One microphone, and the host must not answer its own question.
+            // The host must not answer its own question.
             skazClient.stop()
-            localAudioAnalyzer.stop()
+            letRayaListen()
             val said = try {
+                localAudioAnalyzer.stopAndRelease()
                 Result.success(
-                    onDeviceSpeech.listen(languageTag, long) { phase ->
-                        _uiState.update { it.copy(dictation = it.dictation?.copy(phase = phase)) }
+                    onDeviceSpeech.listen(languageTag, long) { heard ->
+                        _uiState.update { it.copy(dictation = it.dictation?.copy(heard = heard)) }
                     }
                 )
             } catch (e: CancellationException) {
@@ -3874,6 +3897,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(dictation = null) }
                 applyMusicVolume()
                 if (_uiState.value.isLive) startRoomAnalyzer()
+                letRayaListen()
                 releaseSpeechModelWhenIdle()
             }
             said.onSuccess { text ->
@@ -3893,7 +3917,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         speechReleaseJob?.cancel()
         speechReleaseJob = viewModelScope.launch {
             delay(SPEECH_MODEL_IDLE_MS)
-            withContext(Dispatchers.IO) { onDeviceSpeech.release() }
+            onDeviceSpeech.release()
         }
     }
 
@@ -4148,9 +4172,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        PartyService.stop(appContext)
-        // Waits for a recognition in progress, which the closing screen must not.
-        Thread { onDeviceSpeech.release() }.start()
+        PartyService.stop()
+        onDeviceSpeech.close()
         partyTickerJob?.cancel()
         telegramOnboardingJob?.cancel()
         offlinePackJob?.cancel()

@@ -20,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import ru.tamada.app.speech.OnDeviceSpeech
 import ru.tamada.app.ui.Dictation
 
 /** A delete icon that asks first: there is no undo behind it. */
@@ -46,24 +45,23 @@ internal fun DeleteButton(question: String, explanation: String, onConfirmed: ()
     }
 }
 
-/** Starts Tamada's own recognizer; false when its model is not on the phone. */
+/** Starts Tamada's own recognizer; false when the phone has no model for the language. */
 typealias OnDeviceListener = (languageTag: String, hint: String, long: Boolean, onText: (String) -> Unit) -> Boolean
 
-/** What Tamada's own recognizer is doing; it finishes by itself after a pause. */
+/** Shows what Tamada's own recognizer hears; it finishes by itself after a pause. */
 @Composable
 internal fun DictationDialog(dictation: Dictation, onFinish: () -> Unit, onCancel: () -> Unit) {
-    val listening = dictation.phase == OnDeviceSpeech.Phase.LISTENING
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(if (listening) "🎙 Слушаю…" else "✍️ Распознаю…") },
-        text = { Text(dictation.hint) },
-        confirmButton = { if (listening) Button(onClick = onFinish) { Text("Готово") } },
+        title = { Text("🎙 Слушаю…") },
+        text = { Text(dictation.heard.ifEmpty { dictation.hint }) },
+        confirmButton = { Button(onClick = onFinish) { Text("Готово") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("Отмена") } }
     )
 }
 
 /**
- * Dictation by Tamada's own recognizer or, without its model, by the phone's dialog.
+ * Dictation by Tamada's own recognizer or, without a model for the language, by the phone's dialog.
  * @param long a story with pauses for thought instead of a short answer
  * @return a function that opens it for a language ("ru-RU") with a hint for the speaker
  */

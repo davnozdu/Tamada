@@ -4,32 +4,32 @@ package ru.tamada.app.domain
 object OfflineAnswerJudge {
 
     private val trueWords = setOf(
-        "да", "правда", "верю", "верно", "факт", "yes", "true", "believe", "right", "ja", "waar", "klopt", "geloof", "ano", "pravda", "verim",
-        "stimmt", "richtig", "wahr", "glaube"
+        "да", "правда", "верю", "верится", "верно", "правильно", "факт", "yes", "true", "believe", "right", "correct",
+        "ja", "waar", "klopt", "geloof", "juist", "ano", "pravda", "verim", "spravne", "stimmt", "richtig", "wahr", "glaube"
     )
     private val falseWords = setOf(
-        "нет", "неправда", "ложь", "фейк", "фэйк", "миф", "выдумка", "no", "false", "fake", "nee", "onwaar",
-        "nein", "falsch", "ne", "lez", "nepravda", "neverim"
+        "нет", "неправда", "неверно", "неверю", "неправильно", "ложь", "вранье", "врешь", "фейк", "фэйк", "миф", "выдумка",
+        "no", "false", "fake", "wrong", "untrue", "lie", "nonsense", "nee", "onwaar", "leugen", "onzin",
+        "nein", "falsch", "gelogen", "luge", "unsinn", "quatsch", "ne", "lez", "nepravda", "neverim", "nespravne", "nesmysl", "blbost"
     )
-    private val negations = setOf("не", "not", "niet", "nicht", "geen", "kein", "neni", "ne")
-
+    private val negations = setOf("не", "not", "niet", "nicht", "geen", "kein", "neni", "nemyslim")
     private val closingNegations = setOf("nicht", "niet")
+
+    /** «Не знаю, наверное, правда»: this negation says nothing about the statement. */
+    private val knowing = setOf("знаю", "know", "weet", "weiß")
 
     /** true = "I believe it", false = "I don't", null = not a true/false phrase. «Не верю» is one unit, not «верю». */
     internal fun belief(raw: String): Boolean? {
         val w = spokenWords(raw.replace(Regex("n['’]t\\b", RegexOption.IGNORE_CASE), " not"))
-        for (i in w.indices) {
-            val next = w.getOrNull(i + 1)
-            if (w[i] in negations && next != null) {
-                if (next in trueWords) return false
-                if (next in falseWords) return true
-            }
-            // «Das glaube ich nicht», «dat klopt niet»: the negation comes last.
-            if (w[i] in trueWords) return w.drop(i + 1).take(3).none { it in closingNegations }
-            if (w[i] in falseWords) return false
+        val at = w.indices.firstOrNull { w[it] in trueWords || w[it] in falseWords } ?: return null
+        // «Не думаю, что это правда» denies from afar, «das glaube ich nicht» afterwards.
+        val denied = (maxOf(0, at - NEGATION_REACH) until at).any { i ->
+            w[i] in negations && w.getOrNull(i - 1) !in knowing && w[i + 1] !in knowing
         }
-        return null
+        return if (w[at] in trueWords) !denied && w.drop(at + 1).take(3).none { it in closingNegations } else denied
     }
+
+    private const val NEGATION_REACH = 5
 
     /**
      * A round whose answers are all known: nothing is left to an AI.

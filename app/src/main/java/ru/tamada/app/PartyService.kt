@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
  */
 class PartyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +35,12 @@ class PartyService : Service() {
             // The party itself goes on, only without protection from the system.
             Log.w(TAG, "No foreground service: ${e.message}")
             stopSelf()
+            return START_NOT_STICKY
+        }
+        lastStartId = startId
+        running = this
+        if (!isPartyOn) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         if (wakeLock == null) {
@@ -48,6 +55,7 @@ class PartyService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) = stopSelf()
 
     override fun onDestroy() {
+        if (running === this) running = null
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
         super.onDestroy()
@@ -86,13 +94,20 @@ class PartyService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val LONGEST_PARTY_MS = 12 * 60 * 60 * 1000L
 
+        // Both are touched on the main thread only.
+        private var isPartyOn = false
+        private var running: PartyService? = null
+
         fun start(context: Context) {
+            isPartyOn = true
             runCatching { ContextCompat.startForegroundService(context, Intent(context, PartyService::class.java)) }
                 .onFailure { Log.w(TAG, "Not started: ${it.message}") }
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, PartyService::class.java))
+        /** Android kills the app if the service is stopped from outside before it has shown its notification. */
+        fun stop() {
+            isPartyOn = false
+            running?.let { it.stopSelf(it.lastStartId) }
         }
     }
 }

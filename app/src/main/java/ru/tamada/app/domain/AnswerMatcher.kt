@@ -10,7 +10,7 @@ import java.text.Normalizer
  * sound-like spelling and compared with room for a slip.
  *
  * The thresholds were chosen on 240 synthesized short answers in five languages, half of them with voices in the
- * background: after Whisper small 9 right answers of 10 were accepted and 1 wrong one in 2160 comparisons.
+ * background: after TinyASR 227 of them were accepted, and 1 wrong one in 2160 comparisons.
  */
 object AnswerMatcher {
     enum class Match { YES, UNCLEAR, NO }

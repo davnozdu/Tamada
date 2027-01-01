@@ -35,6 +35,7 @@ import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.llm.ReasoningEffort
 import ru.tamada.app.speech.OnDeviceSpeech
+import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.telegram.TelegramDiscoveredChat
 import ru.tamada.app.ui.TamadaUiState
 
@@ -69,10 +70,9 @@ fun AppSettingsScreen(
     onUpdatePlexUrl: (String) -> Unit,
     onUpdatePlexToken: (String) -> Unit,
     onTestPlex: () -> Unit,
-    speechModelMegabytes: Long,
-    onDownloadSpeechModel: () -> Unit,
-    onCancelSpeechModel: () -> Unit,
-    onDeleteSpeechModel: () -> Unit
+    onDownloadSpeech: (List<SpeechPack>) -> Unit,
+    onCancelSpeechDownload: () -> Unit,
+    onDeleteSpeech: (SpeechPack) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -309,7 +309,7 @@ fun AppSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔗 Связка приложений (AIDL IPC)", style = MaterialTheme.typography.titleMedium)
+                    Text("🔗 Связка приложений (AIDL IPC)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     IconButton(onClick = onReconnectIpc) {
                         Icon(Icons.Default.Refresh, contentDescription = "Переподключить IPC")
                     }
@@ -320,39 +320,8 @@ fun AppSettingsScreen(
         }
 
         // Speech recognition inside Tamada
-        if (state.speechModel != OnDeviceSpeech.State.Unsupported) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("🎙 Распознавание речи без интернета", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Ответы в викторинах на русском, английском, чешском, немецком и нидерландском. Звук не покидает телефон. Без этой модели Тамада пользуется голосовым вводом телефона.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    when (val speech = state.speechModel) {
-                        is OnDeviceSpeech.State.Absent -> {
-                            speech.problem?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall) }
-                            Button(onClick = onDownloadSpeechModel) { Text("Скачать ($speechModelMegabytes МБ, лучше по Wi-Fi)") }
-                        }
-                        is OnDeviceSpeech.State.Downloading -> {
-                            Text("Загружаем: ${speech.percent} %", style = MaterialTheme.typography.bodySmall)
-                            LinearProgressIndicator(progress = { speech.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(onClick = onCancelSpeechModel) { Text("Остановить") }
-                        }
-                        OnDeviceSpeech.State.Ready -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("🟢 Установлено", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            DeleteButton(
-                                question = "Удалить модель распознавания?",
-                                explanation = "Освободится $speechModelMegabytes МБ. Модель можно скачать снова.",
-                                onConfirmed = onDeleteSpeechModel
-                            )
-                        }
-                        OnDeviceSpeech.State.Unsupported -> Unit
-                    }
-                }
-            }
+        if (state.speechModels.isSupported) {
+            SpeechModelsCard(state.speechModels, onDownloadSpeech, onCancelSpeechDownload, onDeleteSpeech)
         }
 
         // 4. Local Neural Benchmark
@@ -366,7 +335,7 @@ fun AppSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("⚡ Локальные нейросети (3 модели)", style = MaterialTheme.typography.titleMedium)
+                    Text("⚡ Локальные нейросети (3 модели)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     OutlinedButton(
                         onClick = onRunBenchmark,
                         enabled = !state.isRunningBenchmark
@@ -432,7 +401,7 @@ fun AppSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("📦 Обновления (GitHub Releases)", style = MaterialTheme.typography.titleMedium)
+                    Text("📦 Обновления (GitHub Releases)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     OutlinedButton(
                         onClick = onCheckUpdate,
                         enabled = !state.isCheckingUpdate
@@ -467,4 +436,59 @@ private fun SettingsIpcRow(label: String, state: IpcConnectionState) {
         IpcConnectionState.FALLBACK -> "🟠"
     }
     Text("$dot $label: ${state.labelRu}", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun SpeechModelsCard(
+    models: OnDeviceSpeech.Models,
+    onDownload: (List<SpeechPack>) -> Unit,
+    onCancel: () -> Unit,
+    onDelete: (SpeechPack) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("🎙 Распознавание речи без интернета", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Модели TinyASR от Telegram: слушают ответы в играх, звук не покидает телефон. Для языка без модели Тамада открывает голосовой ввод телефона.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            models.problem?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall) }
+            SpeechPack.entries.forEach { pack ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isReady = pack in models.ready
+                    Text(
+                        (if (isReady) "🟢 " else "") + "${pack.titleRu} (${pack.megabytes} МБ)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    when {
+                        isReady -> DeleteButton(
+                            question = "Удалить распознавание: ${pack.titleRu.lowercase()}?",
+                            explanation = "Модель можно скачать снова.",
+                            onConfirmed = { onDelete(pack) }
+                        )
+                        models.downloading == pack -> Text("${models.percent} %", style = MaterialTheme.typography.bodyMedium)
+                        models.downloading == null -> OutlinedButton(onClick = { onDownload(listOf(pack)) }) { Text("Скачать") }
+                    }
+                }
+            }
+            val missing = SpeechPack.entries.filter { it !in models.ready }
+            when {
+                models.downloading != null -> {
+                    LinearProgressIndicator(progress = { models.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(onClick = onCancel) { Text("Остановить") }
+                }
+                missing.size > 1 -> Button(onClick = { onDownload(missing) }) {
+                    Text("Скачать все (${missing.sumOf { it.megabytes }} МБ)")
+                }
+            }
+        }
+    }
 }
