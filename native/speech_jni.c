@@ -70,8 +70,8 @@ JNI(jlong, nativeOpen)(JNIEnv *env, jclass c, jstring model, jstring vad) {
     return (jlong)(intptr_t)s;
 }
 
-/* Forgets what was heard before and listens in [lang]. */
-JNI(void, nativeStart)(JNIEnv *env, jclass c, jlong h, jstring lang) {
+/* Forgets what was heard before and listens in [lang]; [words] (UTF-8, may be empty) are preferred to others. */
+JNI(void, nativeStart)(JNIEnv *env, jclass c, jlong h, jstring lang, jbyteArray words) {
     (void)c;
     speech_t *s = (speech_t *)(intptr_t)h;
     char err[256] = "";
@@ -80,7 +80,17 @@ JNI(void, nativeStart)(JNIEnv *env, jclass c, jlong h, jstring lang) {
     tinyasr_session_free(s->session);
     s->session = tinyasr_session_new(s->models, l, NULL, 0, 0, err, sizeof err);
     (*env)->ReleaseStringUTFChars(env, lang, l);
-    if (!s->session) fail(env, err);
+    if (!s->session) {
+        fail(env, err);
+        return;
+    }
+    jsize n = (*env)->GetArrayLength(env, words);
+    char *list = n > 0 ? malloc((size_t)n + 1) : NULL;
+    if (!list) return;
+    (*env)->GetByteArrayRegion(env, words, 0, n, (jbyte *)list);
+    list[n] = 0;
+    tinyasr_session_set_context(s->session, NULL, NULL, list, 0);
+    free(list);
 }
 
 /* UTF-8 bytes rather than a Java string: JNI strings are not real UTF-8. */

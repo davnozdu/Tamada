@@ -36,6 +36,15 @@ class EndOfSpeechTest {
     }
 
     @Test
+    fun aGameAgainstTheClockLastsExactlyAsLongAsPromised() {
+        assertEquals(
+            Verdict.FINISHED to 20_000,
+            run(EndOfSpeech.ofCountdown(20), Triple(1_000, "Яблоко.", true), Triple(12_000, "Яблоко. Груша.", true))
+        )
+        assertEquals(Verdict.NOBODY_SPOKE to 20_000, run(EndOfSpeech.ofCountdown(20)))
+    }
+
+    @Test
     fun silenceIsGivenUpOn() {
         assertEquals(Verdict.NOBODY_SPOKE to 8_000, run(EndOfSpeech.ofAnswer()))
     }

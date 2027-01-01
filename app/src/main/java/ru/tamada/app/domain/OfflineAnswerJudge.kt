@@ -31,32 +31,99 @@ object OfflineAnswerJudge {
 
     private const val NEGATION_REACH = 5
 
+    /** @param detail what the host adds to «верно» or «мимо» */
+    private class Heard(val verdict: AnswerVerdict?, val detail: (PartyLanguage) -> String)
+
     /**
      * A round whose answers are all known: nothing is left to an AI.
      * @param mayAskAgain whether an indistinct answer may be asked for again (a null verdict) or counts as wrong
      */
-    fun judge(spokenText: String, text: PolyglotText, languages: List<PartyLanguage>, mayAskAgain: Boolean): JudgedAnswer {
-        val heard = if (text.isTrue != null) {
-            belief(spokenText)?.let { if (it == text.isTrue) AnswerVerdict.CORRECT else AnswerVerdict.WRONG }
-        } else {
-            when (AnswerMatcher.match(spokenText, text.allAnswers)) {
-                AnswerMatcher.Match.YES -> AnswerVerdict.CORRECT
-                AnswerMatcher.Match.UNCLEAR -> null
-                AnswerMatcher.Match.NO -> AnswerVerdict.WRONG
-            }
-        }
-        val verdict = heard ?: if (mayAskAgain) null else AnswerVerdict.WRONG
+    fun judge(spokenText: String, card: GameCard, languages: List<PartyLanguage>, mayAskAgain: Boolean): JudgedAnswer {
+        val heard = hear(spokenText, requireNotNull(card.polyglot), card.answerIn, languages)
+        val verdict = heard.verdict ?: if (mayAskAgain) null else AnswerVerdict.WRONG
         return JudgedAnswer(
             verdict,
             PolyglotPhrases.inEach(languages) { lang ->
                 when (verdict) {
                     null -> PolyglotPhrases.sayAgain(lang)
-                    AnswerVerdict.CORRECT -> PolyglotPhrases.right(lang) + " " + PolyglotPhrases.answer(lang, text)
-                    else -> PolyglotPhrases.wrong(lang) + " " + PolyglotPhrases.answer(lang, text)
+                    AnswerVerdict.CORRECT -> PolyglotPhrases.right(lang) + " " + heard.detail(lang)
+                    else -> PolyglotPhrases.wrong(lang) + " " + heard.detail(lang)
                 }
             }
         )
     }
+
+    private fun hear(said: String, text: PolyglotText, answerIn: PartyLanguage?, languages: List<PartyLanguage>): Heard {
+        val answer = { lang: PartyLanguage -> PolyglotPhrases.answer(lang, text, answerIn) }
+        return when (val rule = text.rule) {
+            is AnswerRule.Belief -> Heard(belief(said)?.let { verdict(it == rule.isTrue) }, answer)
+            is AnswerRule.Named -> {
+                val own = languages.flatMap { text.answers.getValue(it) }
+                Heard(named(said, own, if (rule.isAlikeEverywhere) text.allAnswers else emptyList(), rule), answer)
+            }
+            is AnswerRule.Number ->
+                // «Семнадцать плюс двадцать пять… сорок два»: the last number is the answer.
+                Heard(NumberWords.saidIn(said, languages).lastOrNull()?.let { verdict(it == rule.value) }, answer)
+            is AnswerRule.InOrder -> {
+                val missed = languages.minOf { lang ->
+                    val words = rule.words.getValue(lang)
+                    words.size - wordsInOrder(said, words)
+                }
+                // One word may be lost on the way from the mouth to the text.
+                Heard(if (missed == 1) null else verdict(missed == 0), answer)
+            }
+            is AnswerRule.Repeat -> {
+                val accuracy = languages.maxOf { AnswerMatcher.soundAlike(said, rule.phrases.getValue(it)) }
+                val percent = (accuracy * 100).toInt()
+                Heard(
+                    if (accuracy >= CLEAR_TWISTER) AnswerVerdict.CORRECT else if (accuracy >= HALF_TWISTER) null else AnswerVerdict.WRONG
+                ) { PolyglotPhrases.accuracy(it, percent) }
+            }
+            is AnswerRule.ManyOf -> {
+                val things = WordCounter.namedIn(said, rule.theme, languages)
+                Heard(verdict(things.size >= rule.goal)) { lang ->
+                    PolyglotPhrases.counted(lang, things.size, things.map { it.inLanguage(lang) })
+                }
+            }
+            AnswerRule.ByTable -> Heard(AnswerVerdict.NEUTRAL, answer)
+        }
+    }
+
+    private fun verdict(isRight: Boolean) = if (isRight) AnswerVerdict.CORRECT else AnswerVerdict.WRONG
+
+    private fun named(said: String, own: List<String>, foreign: List<String>, rule: AnswerRule.Named): AnswerVerdict? =
+        when (minOf(AnswerMatcher.match(said, own), AnswerMatcher.match(said, foreign, isForeign = true))) {
+            AnswerMatcher.Match.UNCLEAR -> null
+            AnswerMatcher.Match.NO -> AnswerVerdict.WRONG
+            AnswerMatcher.Match.YES -> {
+                // Whoever reads out the whole list has not chosen anything.
+                val others = rule.decoys.values.flatten().distinct()
+                    .count { AnswerMatcher.match(said, listOf(it)) == AnswerMatcher.Match.YES }
+                if (others >= 2) null else AnswerVerdict.CORRECT
+            }
+        }
+
+    /** How many of [words] sound in [said] one after another. */
+    private fun wordsInOrder(said: String, words: List<String>): Int {
+        val heard = AnswerMatcher.fold(said)
+        val wanted = words.map { AnswerMatcher.fold(it).joinToString("") }
+        // best[i] is the longest chain that ends before the i-th heard word.
+        var best = IntArray(heard.size + 1)
+        for (word in wanted) {
+            val next = best.copyOf()
+            for (from in heard.indices) for (size in 1..minOf(2, heard.size - from)) {
+                if (AnswerMatcher.isSameWord(heard.subList(from, from + size).joinToString(""), word)) {
+                    next[from + size] = maxOf(next[from + size], best[from] + 1)
+                }
+            }
+            for (i in 1..heard.size) next[i] = maxOf(next[i], next[i - 1])
+            best = next
+        }
+        return best[heard.size]
+    }
+
+    private const val CLEAR_TWISTER = 0.75f
+    private const val HALF_TWISTER = 0.5f
 
     fun judge(spokenText: String, card: GameCard): Pair<AnswerVerdict, String> {
         val answer = card.answerOrHint.orEmpty()

@@ -32,6 +32,7 @@ import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.SoloProfile
+import ru.tamada.app.speech.Listening
 import ru.tamada.app.ui.TamadaUiState
 import kotlin.math.roundToInt
 
@@ -47,7 +48,7 @@ fun ScenarioScreen(
 ) {
     val sc = state.plan.scenario
     val sp = state.soloProfile
-    val dictate = rememberDictation(onListen, long = true, onText = onDictatedSoloInfo)
+    val dictate = rememberDictation(onListen, { Listening(isStory = true) }, onText = onDictatedSoloInfo)
 
     Column(
         modifier = Modifier

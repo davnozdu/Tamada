@@ -33,6 +33,17 @@ data class GameScoreboardState(
 
     val isFinished: Boolean get() = roundsPlayed >= targetRounds
 
+    /** How much harder the rounds have become since the match began, from 0. */
+    val level: Int
+        get() = if (isFinished) 0
+        else roundsPlayed / if (mode == GameCompetitionMode.INDIVIDUAL_TURNS) players.size.coerceAtLeast(1) else 2
+
+    /** All the languages heard at the table: of the players who have chosen one and [common] for the others. */
+    fun tableLanguages(common: List<PartyLanguage>): List<PartyLanguage> {
+        if (mode != GameCompetitionMode.INDIVIDUAL_TURNS) return common
+        return players.indices.flatMap { seat -> playerLanguages[seat]?.let { listOf(it) } ?: common }.distinct().ifEmpty { common }
+    }
+
     /** Counts a played round. The round after a finished match opens a new one from zero. */
     fun afterRound(verdict: AnswerVerdict): GameScoreboardState {
         val current = if (isFinished) fresh() else this
@@ -52,6 +63,14 @@ data class GameScoreboardState(
                 )
             }
         }
+    }
+
+    /** A contest of people: the table names the winner, null is a draw. The turn stays where it was. */
+    fun afterContest(winner: String?): GameScoreboardState {
+        val current = if (isFinished) fresh() else this
+        val scores = if (winner == null) current.playerScores
+        else current.playerScores + (winner to (current.playerScores[winner] ?: 0) + 1)
+        return current.copy(playerScores = scores, roundsPlayed = current.roundsPlayed + 1)
     }
 
     /** The same mode and players with an empty score. */
@@ -76,27 +95,13 @@ data class GameScoreboardState(
         }
     }
 
-    fun buildWinnerAnnouncement(): String {
-        return when (mode) {
-            GameCompetitionMode.TEAM_VS_PHONE -> when {
-                teamScore > phoneScore ->
-                    "Финал игры! Счёт $teamScore : $phoneScore в пользу вашей команды! Поздравляю, вы обыграли телефон!"
-                phoneScore > teamScore ->
-                    "Финал игры! Счёт $phoneScore : $teamScore в пользу телефона! В следующий раз точно возьмёте реванш!"
-                else ->
-                    "Финал игры! Боевая ничья $teamScore : $teamScore! Отличная партия!"
-            }
-            GameCompetitionMode.INDIVIDUAL_TURNS -> {
-                val sorted = players.map { it to (playerScores[it] ?: 0) }.sortedByDescending { it.second }
-                val topScore = sorted.firstOrNull()?.second ?: 0
-                val winners = sorted.filter { it.second == topScore }.map { it.first }
-                val table = sorted.joinToString(", ") { "${it.first} — ${it.second}" }
-                if (winners.size == 1) {
-                    "Игра окончена! Победитель — ${winners.first()} с результатом $topScore! Итоги: $table."
-                } else {
-                    "Игра окончена! Победила дружба — лидируют ${winners.joinToString(" и ")} ($topScore)! Итоги: $table."
-                }
-            }
+    /** For the voice, in every language of the table. */
+    fun finalResult(languages: List<PartyLanguage>): String = PolyglotPhrases.inEach(languages) { lang ->
+        when (mode) {
+            GameCompetitionMode.TEAM_VS_PHONE -> PolyglotPhrases.teamResult(lang, teamScore, phoneScore)
+            GameCompetitionMode.INDIVIDUAL_TURNS -> PolyglotPhrases.playersResult(
+                lang, players.map { it to (playerScores[it] ?: 0) }.sortedByDescending { it.second }
+            )
         }
     }
 }

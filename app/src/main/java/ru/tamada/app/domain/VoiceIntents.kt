@@ -49,16 +49,22 @@ object VoiceIntents {
         val core = w.filterNot { it in politeFillers }
         val next = core.firstOrNull()
         if (next != null && core.drop(1).all { it in cardNouns }) {
-            if (next == "дальше" && core.size == 1) return VoiceGameCommand.NEXT_CARD
+            if (next in goOn && core.size == 1) return VoiceGameCommand.NEXT_CARD
             if (next.startsWith("следующ")) return VoiceGameCommand.NEXT_CARD
             if (next in setOf("новый", "новая", "новую", "новое") && core.size > 1) return VoiceGameCommand.NEXT_CARD
         }
 
-        if (w.any { it == "сдаюсь" || it == "сдаемся" }) return VoiceGameCommand.REVEAL_ANSWER
+        if (w.any { it == "сдаюсь" || it == "сдаемся" } || w.joinToString(" ") in surrender) return VoiceGameCommand.REVEAL_ANSWER
         val asksAnswer = w.any { it in setOf("какой", "скажи", "покажи", "назови", "озвучь") }
         if (asksAnswer && "ответ" in w) return VoiceGameCommand.REVEAL_ANSWER
         return null
     }
+
+    private val goOn = setOf("дальше", "next", "dalsi", "weiter", "volgende")
+    private val surrender = setOf(
+        "i give up", "we give up", "vzdavam se", "vzdavam to", "vzdavame se", "ich gebe auf", "wir geben auf",
+        "ik geef op", "ik geef het op", "we geven op", "we geven het op"
+    )
 
     /** «Кто хочет сказать слово?» -> someone volunteers. */
     fun volunteersToSpeak(raw: String): Boolean {

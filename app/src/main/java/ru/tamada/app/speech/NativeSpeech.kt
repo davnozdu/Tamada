@@ -9,16 +9,18 @@ internal class NativeSpeech(model: File, vad: File) : AutoCloseable {
 
     /**
      * Recognizes sound as it comes and returns everything that was said.
+     * @param words the recognizer prefers these to others that sound alike
      * @param nextChunk 16 kHz mono sound in [-1, 1]; null when there is no more
      * @param onHeard the words so far, the latest of them may still change
      */
     inline fun listen(
         language: String,
+        words: List<String>,
         end: EndOfSpeech,
         onHeard: (String) -> Unit,
         nextChunk: () -> FloatArray?
     ): String {
-        start(language)
+        start(language, words)
         val transcript = Transcript()
         var samples = 0L
         while (true) {
@@ -36,7 +38,9 @@ internal class NativeSpeech(model: File, vad: File) : AutoCloseable {
         return transcript.text
     }
 
-    fun start(language: String) = nativeStart(handle, language)
+    /** UTF-8 for the same reason as in [text]. */
+    fun start(language: String, words: List<String>) =
+        nativeStart(handle, language, words.joinToString(", ").toByteArray())
 
     fun push(pcm: FloatArray): String = text(nativePush(handle, pcm))
 
@@ -60,7 +64,7 @@ internal class NativeSpeech(model: File, vad: File) : AutoCloseable {
         private external fun nativeOpen(model: String, vad: String): Long
 
         @JvmStatic
-        private external fun nativeStart(handle: Long, language: String)
+        private external fun nativeStart(handle: Long, language: String, words: ByteArray)
 
         @JvmStatic
         private external fun nativePush(handle: Long, pcm: FloatArray): ByteArray?

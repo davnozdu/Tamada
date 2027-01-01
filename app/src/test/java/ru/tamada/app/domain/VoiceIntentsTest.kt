@@ -72,4 +72,15 @@ class VoiceIntentsTest {
         assertEquals("", VoiceIntents.withoutWakeWord("Тамада!"))
         assertEquals("включи музыку", VoiceIntents.withoutWakeWord("включи музыку"))
     }
+
+    @Test
+    fun playersGoOnAndGiveUpInTheirOwnLanguage() {
+        listOf("Next!", "další", "Weiter.", "volgende").forEach {
+            assertEquals(it, VoiceGameCommand.NEXT_CARD, VoiceIntents.gameCommand(it, asAnswer = true))
+        }
+        listOf("I give up.", "Vzdávám se!", "Ich gebe auf", "Ik geef het op").forEach {
+            assertEquals(it, VoiceGameCommand.REVEAL_ANSWER, VoiceIntents.gameCommand(it, asAnswer = true))
+        }
+        assertEquals(null, VoiceIntents.gameCommand("The next one is a horse", asAnswer = true))
+    }
 }

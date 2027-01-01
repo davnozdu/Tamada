@@ -9,8 +9,8 @@ import java.text.Normalizer
  * for «Stirb langsam»), and the same name comes in Cyrillic or Latin. So words are brought to one rough
  * sound-like spelling and compared with room for a slip.
  *
- * The thresholds were chosen on 240 synthesized short answers in five languages, half of them with voices in the
- * background: after TinyASR 227 of them were accepted, and 1 wrong one in 2160 comparisons.
+ * The thresholds were chosen on synthesized short answers in five languages, heard by TinyASR: see
+ * docs/PROJECT_MEMORY.md for the numbers.
  */
 object AnswerMatcher {
     enum class Match { YES, UNCLEAR, NO }
@@ -20,7 +20,8 @@ object AnswerMatcher {
     private const val SAME_SHORT = 0.8f
     private const val ALMOST = 0.55f
 
-    fun match(said: String, variants: Collection<String>): Match {
+    /** @param isForeign the variants are in languages nobody is playing in, so a likeness is more often a chance */
+    fun match(said: String, variants: Collection<String>, isForeign: Boolean = false): Match {
         val best = variants.maxOfOrNull { similarity(said, it) } ?: 0f
         // «1988» and «девяносто восьмой» are close to the right year in letters only, so numbers get no allowance.
         if (variants.any { it.isNumber() }) {
@@ -32,7 +33,7 @@ object AnswerMatcher {
             }
         }
         return when {
-            variants.any { similarity(said, it) >= if (fold(it).sumOf(String::length) <= 4) SAME_SHORT else SAME } -> Match.YES
+            variants.any { similarity(said, it) >= if (withoutArticles(fold(it)).sumOf(String::length) <= 4 || isForeign) SAME_SHORT else SAME } -> Match.YES
             best >= ALMOST -> Match.UNCLEAR
             else -> Match.NO
         }
@@ -40,8 +41,9 @@ object AnswerMatcher {
 
     /** 1 when [answer] sounds somewhere in [said], 0 when nothing in it is alike. */
     internal fun similarity(said: String, answer: String): Float {
-        val words = fold(said)
-        val wanted = fold(answer)
+        // «Het paard» is more like «гепард» than «paard» is.
+        val words = withoutArticles(fold(said))
+        val wanted = withoutArticles(fold(answer))
         if (words.isEmpty() || wanted.isEmpty()) return 0f
         // 143 is not «almost 144», and three letters leave no room for a slip: «osm» / «sem».
         if (wanted.size == 1 && (wanted[0].length <= 3 || wanted[0].isNumber())) {
@@ -51,11 +53,19 @@ object AnswerMatcher {
         // The recognizer may split a word in two or glue two together.
         return (wanted.size - 1..wanted.size + 1).filter { it >= 1 }.maxOf { size ->
             words.windowed(size.coerceAtMost(words.size)).maxOf { window ->
-                val heard = window.joinToString("")
-                1f - distance(heard, target).toFloat() / maxOf(heard.length, target.length)
+                likeness(window.joinToString(""), target)
             }
         }
     }
+
+    /** Whether two folded words are the same one, give or take a slip of the recognizer. */
+    internal fun isSameWord(a: String, b: String): Boolean = likeness(a, b) >= if (minOf(a.length, b.length) <= 4) SAME_SHORT else SAME
+
+    /** How much of a whole phrase has been said, letter by letter: 0 to 1. */
+    internal fun soundAlike(said: String, phrase: String): Float = likeness(fold(said).joinToString(""), fold(phrase).joinToString(""))
+
+    /** Of two folded words. */
+    internal fun likeness(a: String, b: String): Float = 1f - distance(a, b).toFloat() / maxOf(a.length, b.length, 1)
 
     internal fun fold(text: String): List<String> {
         val latin = buildString { text.lowercase().forEach { append(cyrillic[it] ?: it) } }
@@ -65,6 +75,11 @@ object AnswerMatcher {
         return s.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
             .map { word -> if (word.isNumber()) word else word.replace(Regex("(.)\\1+"), "$1") }
     }
+
+    private fun withoutArticles(words: List<String>) = words.filter { it !in articles }.ifEmpty { words }
+
+    /** Folded; without «die», because of «Die Hard». */
+    private val articles by lazy { listOf("the", "a", "an", "der", "das", "ein", "eine", "de", "het", "een").flatMap(::fold).toSet() }
 
     private fun String.isNumber() = isNotEmpty() && all(Char::isDigit)
 

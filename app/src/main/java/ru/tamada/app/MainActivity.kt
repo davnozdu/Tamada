@@ -402,6 +402,7 @@ class MainActivity : ComponentActivity() {
                                         onListen = vm::listenOnDevice,
                                         onResetScoreboard = vm::resetGameScoreboard,
                                         onAnnounceWinner = vm::announceGameFinalResults,
+                                        onContestWon = vm::finishContest,
                                         onToggleLanguage = vm::toggleGameLanguage,
                                         onStartBattleship = vm::startNewBattleship,
                                         onFireBattleship = vm::fireBattleshipAt

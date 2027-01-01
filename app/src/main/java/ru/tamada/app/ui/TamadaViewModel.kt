@@ -44,6 +44,7 @@ import ru.tamada.app.domain.BattleshipState
 import ru.tamada.app.domain.DrinkInventoryItem
 import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.GameCard
+import ru.tamada.app.domain.FolkRounds
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.GameCompetitionMode
 import ru.tamada.app.domain.GameJudge
@@ -78,6 +79,7 @@ import ru.tamada.app.domain.VoiceGameCommand
 import ru.tamada.app.domain.VoiceIntents
 import ru.tamada.app.domain.isUnsuitableMusicRequest
 import ru.tamada.app.domain.spokenWords
+import ru.tamada.app.domain.WordGames
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
 import ru.tamada.app.ipc.SkazIpcClient
@@ -92,6 +94,7 @@ import ru.tamada.app.llm.OpenAiCompatibleClient
 import ru.tamada.app.llm.ReasoningEffort
 import ru.tamada.app.remote.TamadaBluetoothServer
 import ru.tamada.app.remote.TamadaRemoteServer
+import ru.tamada.app.speech.Listening
 import ru.tamada.app.speech.OnDeviceSpeech
 import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.storage.CustomGamesStorage
@@ -112,7 +115,13 @@ import ru.tamada.app.vision.LocalNeuralVisionEngine
 import ru.tamada.app.vision.LocalVisionMetrics
 
 /** The microphone dialog of Tamada's own recognizer. */
-data class Dictation(val hint: String, val heard: String = "")
+data class Dictation(
+    val hint: String,
+    val heard: String = "",
+    /** The time a game gives for the answer. */
+    val seconds: Int? = null,
+    val progress: String? = null
+)
 
 data class TamadaUiState(
     val activeEventId: String = "",
@@ -354,6 +363,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var isAnalyzingVision: Boolean = false
     private var visionAiSummaryAtMs: Long = 0L
     private var judgingCardId: String? = null
+    private val wordGames = WordGames()
     private val playedGameCardIds = mutableSetOf<String>()
     private var repeatAskedForCardId: String? = null
     // Maps guest chatId -> target moderator chatId ("ALL" means all moderators) while awaiting private question text
@@ -818,13 +828,18 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun availableCards(category: GameCategory?): List<GameCard> {
         val state = _uiState.value
+        val languages = languagesInPlay(state)
         return PartyGamesCatalog.filtered(
             category,
             allow18Plus = state.plan.scenario.safeFor(state.guests).isAdult18Plus,
             soloOnly = isSoloEvening(state),
-            extraCards = customGamesStorage.loadAll() + PolyglotRounds.cards(languagesInPlay(state))
+            extraCards = customGamesStorage.loadAll() + PolyglotRounds.cards(languages) + FolkRounds.cards(languages) +
+                wordGames.cards(languages, tableLanguages(state), state.scoreboard.level).map { it.inLanguages(languages) }
         )
     }
+
+    private fun tableLanguages(state: TamadaUiState = _uiState.value): List<PartyLanguage> =
+        state.scoreboard.tableLanguages(state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) })
 
     /** The player whose turn it is hears the round in their own language, a whole table in all of its languages. */
     private fun languagesInPlay(state: TamadaUiState = _uiState.value): List<PartyLanguage> =
@@ -962,6 +977,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun generateOfflineRoundsPack(count: Int = 50) {
         if (_uiState.value.isGeneratingGameRound) return
         val category = _uiState.value.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        if (category.madeByTamada) {
+            _uiState.update { it.copy(offlinePackStatus = "«${category.titleRu}»: запас не нужен, Тамада играет в это сам и без интернета") }
+            return
+        }
         launchChunkedOfflineGeneration(listOf(category to count))
     }
 
@@ -975,7 +994,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val isSolo = isSoloEvening(state)
         val allow18 = state.plan.scenario.safeFor(state.guests).isAdult18Plus
         val categories = GameCategory.entries.filter { cat ->
-            (!isSolo || cat.soloFriendly) &&
+            (!isSolo || cat.soloFriendly) && !cat.madeByTamada &&
                 (allow18 || cat != GameCategory.DRINKING_GAMES)
         }
         val plan = categories.map { it to 15 }
@@ -1183,13 +1202,32 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun announceGameFinalResults() {
-        val summary = _uiState.value.scoreboard.buildWinnerAnnouncement()
         speakAndLog(
-            text = summary,
+            text = _uiState.value.scoreboard.finalResult(tableLanguages()),
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE,
             postSfxId = ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE,
             source = "Итоги игры"
+        )
+    }
+
+    /** The table says who has won the contest on the screen; null is a draw. */
+    fun finishContest(winner: String?) {
+        val card = _uiState.value.activeGameCard?.takeIf { it.isContest } ?: return
+        // One contest gives one point, however many times the button is pressed.
+        if (_uiState.value.showGameAnswer) return
+        _uiState.update { it.copy(scoreboard = it.scoreboard.afterContest(winner), showGameAnswer = true) }
+        val languages = tableLanguages()
+        val board = _uiState.value.scoreboard
+        val outcome = PolyglotPhrases.inEach(languages) { lang ->
+            winner?.let { PolyglotPhrases.contestWonBy(lang, it) } ?: PolyglotPhrases.draw(lang)
+        }
+        speakAndLog(
+            text = if (board.isFinished) outcome + "\n\n" + board.finalResult(languages) else outcome,
+            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.CORRECT.takeIf { winner != null },
+            postSfxId = ru.tamada.ipc.IpcConstants.Sfx.FANFARE.takeIf { board.isFinished },
+            source = "Конкурс"
         )
     }
 
@@ -1333,6 +1371,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isGeneratingGameRound) return
         val state = _uiState.value
         val category = state.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
+        if (category.madeByTamada) return nextGameCard()
         viewModelScope.launch {
             _uiState.update { it.copy(isGeneratingGameRound = true) }
             val sc = state.plan.scenario.safeFor(state.guests)
@@ -1384,21 +1423,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun rollDice(count: Int = 1) {
         val n = count.coerceIn(1, 2)
         skazClient.playSfxByQuery("rolling dice on wooden table", 0.9f)
-        val line = if (n == 1) {
-            val d = fairRandom.nextInt(6) + 1
-            "Бросаю кубик... Честно выпало $d!"
-        } else {
-            val d1 = fairRandom.nextInt(6) + 1
-            val d2 = fairRandom.nextInt(6) + 1
-            val sum = d1 + d2
-            if (d1 == d2) {
-                "Бросаю два кубика... Ого, дубль! Выпали две $d1, в сумме $sum!"
-            } else {
-                "Бросаю два кубика... Выпало $d1 и $d2, в сумме $sum!"
-            }
-        }
+        val dice = List(n) { fairRandom.nextInt(6) + 1 }
         speakAndLog(
-            text = line,
+            text = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.rolled(it, dice) },
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
             postSfxId = null,
@@ -1409,9 +1436,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun flipCoin() {
         skazClient.playSfxByQuery("coin flip spin metallic", 0.9f)
         val heads = fairRandom.nextBoolean()
-        val line = if (heads) "Подбрасываю монетку... Выпал Орёл!" else "Подбрасываю монетку... Выпала Решка!"
         speakAndLog(
-            text = line,
+            text = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.coin(it, heads) },
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
             postSfxId = null,
@@ -1452,19 +1478,19 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (spokenText.isBlank() || handleVoiceGameCommand(spokenText, asAnswer = true)) return
         val card = _uiState.value.activeGameCard ?: return
         if (judgingCardId == card.id) return
-        if (_uiState.value.showGameAnswer && card.answerOrHint != null) {
-            say("Ответ на эту карточку уже прозвучал. Скажите «дальше» — и поехали!", "Игра")
+        val langs = languagesInPlay()
+        if (_uiState.value.showGameAnswer && (card.answerOrHint != null || card.polyglot != null)) {
+            say(PolyglotPhrases.inEach(langs, PolyglotPhrases::alreadyAnswered), "Игра")
             return
         }
-        val langs = languagesInPlay()
         judgingCardId = card.id
 
         viewModelScope.launch {
             val judged = try {
-                card.polyglot?.let { text ->
-                    OfflineAnswerJudge.judge(spokenText, text, langs, mayAskAgain = repeatAskedForCardId != card.id)
+                if (card.polyglot != null) {
+                    OfflineAnswerJudge.judge(spokenText, card, langs, mayAskAgain = repeatAskedForCardId != card.id)
                         .also { if (it.verdict == null) repeatAskedForCardId = card.id }
-                } ?: askLlm(
+                } else askLlm(
                     system = GameJudge.systemPrompt(card, langs),
                     user = GameJudge.userPrompt(card, spokenText, spokenLang),
                     maxTokens = 220 * langs.size,
@@ -1487,11 +1513,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val board = _uiState.value.scoreboard
             val finishedMatch = verdict != null && board.isFinished
             val scoreNote = when {
-                finishedMatch -> "\n\n" + board.buildWinnerAnnouncement()
-                board.mode != GameCompetitionMode.TEAM_VS_PHONE -> ""
-                verdict == AnswerVerdict.CORRECT -> " Очко вашей команде! (${board.teamScore}:${board.phoneScore})"
-                verdict == AnswerVerdict.WRONG -> " Очко телефону! (${board.teamScore}:${board.phoneScore})"
-                else -> ""
+                finishedMatch -> "\n\n" + board.finalResult(tableLanguages())
+                board.mode != GameCompetitionMode.TEAM_VS_PHONE || verdict == null || verdict == AnswerVerdict.NEUTRAL -> ""
+                else -> "\n\n" + PolyglotPhrases.inEach(langs) {
+                    PolyglotPhrases.point(it, verdict == AnswerVerdict.CORRECT, board.teamScore, board.phoneScore)
+                }
             }
 
             speakAndLog(
@@ -1915,7 +1941,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
             nextGameCard()
             speakActiveGameCard()
-            val cardPrompt = _uiState.value.activeGameCard?.prompt?.let(SpeechText::forScreen) ?: "Новая игра запущена!"
+            val cardPrompt = _uiState.value.activeGameCard?.screenPrompt?.let(SpeechText::forScreen) ?: "Новая игра запущена!"
             telegramClient.sendMessage(
                 token,
                 upd.chatId,
@@ -3868,14 +3894,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
      * Listens with Tamada's own recognizer.
      * @return false without a model for the language or the microphone, so the caller opens the phone's dictation
      */
-    fun listenOnDevice(languageTag: String, hint: String, long: Boolean, onText: (String) -> Unit): Boolean {
+    fun listenOnDevice(languageTag: String, hint: String, manner: Listening, onText: (String) -> Unit): Boolean {
         val models = _uiState.value.speechModels
         if (!models.isSupported || SpeechPack.of(languageTag) !in models.ready) return false
         val mayListen = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
         if (mayListen != PackageManager.PERMISSION_GRANTED) return false
         if (dictationJob?.isActive == true) return true
         speechReleaseJob?.cancel()
-        _uiState.update { it.copy(dictation = Dictation(hint)) }
+        _uiState.update { it.copy(dictation = Dictation(hint, seconds = manner.seconds, progress = manner.progress?.invoke(""))) }
         applyMusicVolume()
         dictationJob = viewModelScope.launch {
             // The host must not answer its own question.
@@ -3884,8 +3910,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val said = try {
                 localAudioAnalyzer.stopAndRelease()
                 Result.success(
-                    onDeviceSpeech.listen(languageTag, long) { heard ->
-                        _uiState.update { it.copy(dictation = it.dictation?.copy(heard = heard)) }
+                    onDeviceSpeech.listen(languageTag, manner) { heard ->
+                        if (heard == _uiState.value.dictation?.heard) return@listen
+                        val progress = manner.progress?.invoke(heard)
+                        _uiState.update { it.copy(dictation = it.dictation?.copy(heard = heard, progress = progress)) }
                     }
                 )
             } catch (e: CancellationException) {

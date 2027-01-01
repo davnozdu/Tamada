@@ -6,17 +6,6 @@ import ru.tamada.app.domain.PartyLanguage.EN
 import ru.tamada.app.domain.PartyLanguage.NL
 import ru.tamada.app.domain.PartyLanguage.RU
 
-/** The same round in every language of the app. Accepted answers are listed, so it is judged without any AI. */
-data class PolyglotText(
-    val prompts: Map<PartyLanguage, String>,
-    /** The first variant of each language is the one that is read aloud. */
-    val answers: Map<PartyLanguage, List<String>>,
-    /** For «Верю — не верю»: whether the statement is true. */
-    val isTrue: Boolean? = null
-) {
-    val allAnswers: List<String> by lazy { answers.values.flatten().distinct() }
-}
-
 /** Rounds for one to three players who may all speak different languages; they need neither internet nor AI. */
 object PolyglotRounds {
 
@@ -36,7 +25,7 @@ object PolyglotRounds {
         polyglot = PolyglotText(
             prompts = byLanguage(statements).mapValues { (lang, text) -> PolyglotPhrases.believeOrNot(lang, text) },
             answers = byLanguage(facts).mapValues { (_, v) -> listOf(v) },
-            isTrue = isTrue
+            rule = AnswerRule.Belief(isTrue)
         )
     )
 
@@ -209,6 +198,126 @@ object PolyglotRounds {
             ),
             listOf("«Титаник»", "Titanic", "Titanic", "Titanic", "Titanic")
         ),
+        quiz(
+            "rings", trivia,
+            listOf("Сколько колец на олимпийском флаге?", "How many rings are there on the Olympic flag?", "Kolik kruhů je na olympijské vlajce?", "Wie viele Ringe hat die olympische Flagge?", "Hoeveel ringen staan er op de olympische vlag?"),
+            listOf("Пять|5", "Five|5", "Pět|5", "Fünf|5", "Vijf|5")
+        ),
+        quiz(
+            "everest", trivia,
+            listOf("Какая гора самая высокая над уровнем моря?", "Which mountain is the highest above sea level?", "Která hora je nejvyšší nad mořem?", "Welcher Berg ist der höchste über dem Meeresspiegel?", "Welke berg is de hoogste boven zeeniveau?"),
+            listOf("Эверест|Джомолунгма", "Everest|Mount Everest", "Mount Everest|Everest", "Mount Everest|Everest", "Mount Everest|Everest")
+        ),
+        quiz(
+            "cheetah", trivia,
+            listOf("Какое животное бегает быстрее всех?", "Which animal is the fastest runner?", "Které zvíře běhá nejrychleji?", "Welches Tier läuft am schnellsten?", "Welk dier rent het snelst?"),
+            listOf("Гепард", "The cheetah|Cheetah", "Gepard", "Der Gepard|Gepard", "Het jachtluipaard|Jachtluipaard|Cheeta")
+        ),
+        quiz(
+            "vatican", trivia,
+            listOf("Какое государство самое маленькое в мире?", "What is the smallest country in the world?", "Který stát je nejmenší na světě?", "Welcher Staat ist der kleinste der Welt?", "Wat is het kleinste land ter wereld?"),
+            listOf("Ватикан", "Vatican City|Vatican|The Vatican", "Vatikán", "Die Vatikanstadt|Vatikan|Vatikanstadt", "Vaticaanstad|Vaticaan")
+        ),
+        quiz(
+            "monalisa", trivia,
+            listOf("Кто написал «Мону Лизу»?", "Who painted the Mona Lisa?", "Kdo namaloval Monu Lisu?", "Wer malte die Mona Lisa?", "Wie schilderde de Mona Lisa?"),
+            listOf("Леонардо да Винчи|Леонардо", "Leonardo da Vinci|Leonardo", "Leonardo da Vinci|Leonardo", "Leonardo da Vinci|Leonardo", "Leonardo da Vinci|Leonardo")
+        ),
+        quiz(
+            "snowman", clues,
+            listOf("Угадай, кто это. Он рождается зимой. Вместо носа у него морковка. Весной он тает.", "Guess who it is. He is born in winter. His nose is a carrot. He melts in spring.", "Hádej, kdo to je. Rodí se v zimě. Místo nosu má mrkev. Na jaře roztaje.", "Errate, wer das ist. Er entsteht im Winter. Seine Nase ist eine Karotte. Im Frühling schmilzt er.", "Raad wie het is. Hij ontstaat in de winter. Zijn neus is een wortel. In de lente smelt hij."),
+            listOf("Снеговик|Снежная баба", "A snowman|Snowman", "Sněhulák", "Der Schneemann|Schneemann", "De sneeuwpop|Sneeuwpop|Sneeuwman")
+        ),
+        quiz(
+            "umbrella", clues,
+            listOf("Угадай предмет. Дома он закрыт, а на улице открыт. Его часто забывают. Он спасает от дождя.", "Guess the thing. It is closed at home and open in the street. People often forget it. It saves you from the rain.", "Hádej věc. Doma je zavřený a venku otevřený. Lidé ho často zapomínají. Chrání před deštěm.", "Errate den Gegenstand. Zu Hause ist er zu und draußen offen. Man vergisst ihn oft. Er schützt vor Regen.", "Raad het ding. Thuis is hij dicht en buiten open. Mensen vergeten hem vaak. Hij beschermt tegen de regen."),
+            listOf("Зонт|Зонтик", "An umbrella|Umbrella", "Deštník", "Der Regenschirm|Regenschirm|Schirm", "De paraplu|Paraplu")
+        ),
+        quiz(
+            "moon", clues,
+            listOf("Угадай, что это. Она светит, но своего света у неё нет. Она то круглая, то узкая. По ней ходили люди.", "Guess what it is. It shines but has no light of its own. Sometimes it is round, sometimes thin. People have walked on it.", "Hádej, co to je. Svítí, ale vlastní světlo nemá. Někdy je kulatý, jindy úzký. Chodili po něm lidé.", "Errate, was das ist. Er scheint, hat aber kein eigenes Licht. Mal ist er rund, mal schmal. Menschen sind auf ihm gelaufen.", "Raad wat het is. Ze schijnt, maar heeft zelf geen licht. Soms is ze rond, soms smal. Er hebben mensen op gelopen."),
+            listOf("Луна|Месяц", "Moon", "Měsíc", "Mond", "Maan")
+        ),
+        quiz(
+            "chess", clues,
+            listOf("Угадай игру. В неё играют вдвоём. На доске шестьдесят четыре клетки. Главное — поставить мат королю.", "Guess the game. Two people play it. The board has sixty-four squares. The goal is to checkmate the king.", "Hádej hru. Hrají ji dva. Deska má šedesát čtyři polí. Cílem je dát králi mat.", "Errate das Spiel. Zwei spielen es. Das Brett hat vierundsechzig Felder. Ziel ist es, den König matt zu setzen.", "Raad het spel. Je speelt het met zijn tweeën. Het bord heeft vierenzestig velden. Het doel is de koning mat te zetten."),
+            listOf("Шахматы", "Chess", "Šachy|Šach", "Schach", "Schaken|Schaak")
+        ),
+        quiz(
+            "venice", clues,
+            listOf("Угадай город. Вместо улиц в нём каналы. Там устраивают карнавал масок. Там катают на гондолах.", "Guess the city. Its streets are canals. It is famous for a carnival of masks. People ride in gondolas there.", "Hádej město. Místo ulic má kanály. Slaví se tam karneval masek. Jezdí se tam na gondolách.", "Errate die Stadt. Ihre Straßen sind Kanäle. Dort feiert man einen Karneval der Masken. Man fährt dort mit Gondeln.", "Raad de stad. De straten zijn er kanalen. Er is een carnaval met maskers. Je vaart er in een gondel."),
+            listOf("Венеция", "Venice", "Benátky", "Venedig", "Venetië")
+        ),
+        quiz(
+            "potatoes", clues,
+            listOf("Угадай овощ. Он растёт под землёй. Его привезли из Южной Америки. Из него делают чипсы.", "Guess the vegetable. It grows underground. It came from South America. Crisps are made from it.", "Hádej zeleninu. Roste pod zemí. Přivezli ji z Jižní Ameriky. Dělají se z ní hranolky.", "Errate das Gemüse. Es wächst unter der Erde. Es kam aus Südamerika. Man macht daraus Pommes.", "Raad de groente. Hij groeit onder de grond. Hij kwam uit Zuid-Amerika. Je maakt er friet van."),
+            listOf("Картофель|Картошка", "The potato|Potato|Potatoes", "Brambora|Brambory", "Die Kartoffel|Kartoffel|Kartoffeln", "De aardappel|Aardappel|Aardappels")
+        ),
+        quiz(
+            "matrix", movie,
+            listOf("Угадай фильм: программист узнаёт, что мир вокруг — компьютерная иллюзия, и выбирает красную таблетку.", "Guess the movie: a programmer learns that the world is a computer illusion and takes the red pill.", "Hádej film: programátor zjistí, že svět je počítačová iluze, a vezme si červenou pilulku.", "Errate den Film: Ein Programmierer erfährt, dass die Welt eine Computerillusion ist, und nimmt die rote Pille.", "Raad de film: een programmeur ontdekt dat de wereld een computerillusie is en neemt de rode pil."),
+            listOf("«Матрица»", "The Matrix|Matrix", "Matrix", "Matrix", "The Matrix|Matrix")
+        ),
+        quiz(
+            "lionking", movie,
+            listOf("Угадай мультфильм: львёнок убегает после гибели отца, а потом возвращается и становится королём.", "Guess the animated movie: a lion cub runs away after his father dies, then returns to become king.", "Hádej animovaný film: lvíče po smrti otce uteče, ale vrátí se a stane se králem.", "Errate den Zeichentrickfilm: Ein Löwenjunges flieht nach dem Tod seines Vaters, kehrt zurück und wird König.", "Raad de tekenfilm: een leeuwenwelp vlucht na de dood van zijn vader, maar keert terug en wordt koning."),
+            listOf("«Король Лев»", "The Lion King|Lion King", "Lví král", "Der König der Löwen|König der Löwen", "The Lion King|De Leeuwenkoning|Lion King")
+        ),
+        quiz(
+            "jurassic", movie,
+            listOf("Угадай фильм: в парке развлечений на острове оживили динозавров, и они вырвались на свободу.", "Guess the movie: dinosaurs are brought back to life in an island park, and they break free.", "Hádej film: v zábavním parku na ostrově oživili dinosaury a ti utekli z výběhů.", "Errate den Film: In einem Park auf einer Insel leben wieder Dinosaurier, und sie brechen aus.", "Raad de film: in een park op een eiland leven weer dinosaurussen, en ze breken uit."),
+            listOf("«Парк Юрского периода»|Юрский парк", "Jurassic Park", "Jurský park", "Jurassic Park", "Jurassic Park")
+        ),
+        quiz(
+            "shrek", movie,
+            listOf("Угадай мультфильм: зелёный великан живёт в болоте и спасает принцессу вместе с болтливым ослом.", "Guess the animated movie: a green ogre lives in a swamp and rescues a princess with a talking donkey.", "Hádej animovaný film: zelený obr žije v bažině a zachraňuje princeznu s upovídaným oslem.", "Errate den Animationsfilm: Ein grüner Oger lebt im Sumpf und rettet mit einem sprechenden Esel eine Prinzessin.", "Raad de animatiefilm: een groene oger woont in een moeras en redt met een pratende ezel een prinses."),
+            listOf("«Шрек»", "Shrek", "Shrek", "Shrek", "Shrek")
+        ),
+        quiz(
+            "gump", movie,
+            listOf("Угадай фильм: герой сидит на скамейке с коробкой конфет и рассказывает прохожим свою жизнь.", "Guess the movie: a man sits on a bench with a box of chocolates and tells strangers the story of his life.", "Hádej film: muž sedí na lavičce s bonboniérou a vypráví lidem svůj život.", "Errate den Film: Ein Mann sitzt mit einer Schachtel Pralinen auf einer Bank und erzählt Fremden sein Leben.", "Raad de film: een man zit met een doos bonbons op een bankje en vertelt vreemden zijn levensverhaal."),
+            listOf("«Форрест Гамп»", "Forrest Gump", "Forrest Gump", "Forrest Gump", "Forrest Gump")
+        ),
+        belief(
+            "flamingo", true,
+            listOf("Фламинго розовые из-за того, что они едят.", "Flamingos are pink because of what they eat.", "Plameňáci jsou růžoví kvůli tomu, co žerou.", "Flamingos sind rosa wegen ihres Futters.", "Flamingo's zijn roze door wat ze eten."),
+            listOf("Цвет им дают водоросли и рачки.", "The colour comes from algae and tiny shrimps.", "Barvu jim dávají řasy a drobní korýši.", "Die Farbe kommt von Algen und kleinen Krebsen.", "De kleur komt van algen en kleine kreeftjes.")
+        ),
+        belief(
+            "unicorn", true,
+            listOf("Единорог — национальное животное Шотландии.", "The unicorn is the national animal of Scotland.", "Jednorožec je národním zvířetem Skotska.", "Das Einhorn ist das Nationaltier Schottlands.", "De eenhoorn is het nationale dier van Schotland."),
+            listOf("Единорог есть и на королевском гербе.", "There is a unicorn on the royal coat of arms too.", "Jednorožec je i v královském znaku.", "Ein Einhorn ist auch im königlichen Wappen zu sehen.", "Er staat ook een eenhoorn op het koninklijke wapen.")
+        ),
+        belief(
+            "giraffe", true,
+            listOf("У жирафа в шее столько же позвонков, сколько у человека.", "A giraffe has as many neck bones as a human.", "Žirafa má v krku stejně obratlů jako člověk.", "Eine Giraffe hat so viele Halswirbel wie ein Mensch.", "Een giraffe heeft evenveel nekwervels als een mens."),
+            listOf("И у жирафа, и у человека их семь.", "Both have seven.", "Oba jich mají sedm.", "Beide haben sieben.", "Ze hebben er allebei zeven.")
+        ),
+        belief(
+            "wombat", true,
+            listOf("Вомбаты какают кубиками.", "Wombats make cube-shaped poop.", "Vombati kakají kostky.", "Wombats machen würfelförmige Häufchen.", "Wombats poepen blokjes."),
+            listOf("Кубики не скатываются, и вомбат метит ими территорию.", "Cubes do not roll away, and wombats mark their territory with them.", "Kostky se neodkutálejí a vombat si jimi značí území.", "Würfel rollen nicht weg, und der Wombat markiert damit sein Revier.", "Blokjes rollen niet weg en de wombat markeert er zijn gebied mee.")
+        ),
+        belief(
+            "goldfish", false,
+            listOf("Золотая рыбка помнит всё только три секунды.", "A goldfish remembers things for only three seconds.", "Zlatá rybka si všechno pamatuje jen tři sekundy.", "Ein Goldfisch merkt sich alles nur drei Sekunden lang.", "Een goudvis onthoudt alles maar drie seconden."),
+            listOf("Золотые рыбки помнят выученное месяцами.", "Goldfish remember what they have learnt for months.", "Zlaté rybky si naučené věci pamatují celé měsíce.", "Goldfische merken sich Gelerntes monatelang.", "Goudvissen onthouden maandenlang wat ze geleerd hebben.")
+        ),
+        belief(
+            "ostrich", false,
+            listOf("Испуганный страус прячет голову в песок.", "A frightened ostrich buries its head in the sand.", "Vyděšený pštros strká hlavu do písku.", "Ein ängstlicher Strauß steckt den Kopf in den Sand.", "Een bange struisvogel steekt zijn kop in het zand."),
+            listOf("Страус убегает или ложится и прижимает шею к земле.", "It runs away or lies down with its neck flat on the ground.", "Pštros uteče, nebo si lehne a přitiskne krk k zemi.", "Er läuft weg oder legt sich hin und drückt den Hals auf den Boden.", "Hij rent weg of gaat plat liggen met zijn nek op de grond.")
+        ),
+        belief(
+            "bats", false,
+            listOf("Летучие мыши слепые.", "Bats are blind.", "Netopýři jsou slepí.", "Fledermäuse sind blind.", "Vleermuizen zijn blind."),
+            listOf("Все летучие мыши видят, а многие ещё и ориентируются по эху.", "All bats can see, and many also find their way by echo.", "Všichni netopýři vidí a mnozí se navíc orientují podle ozvěny.", "Alle Fledermäuse können sehen, und viele orientieren sich zusätzlich am Echo.", "Alle vleermuizen kunnen zien, en veel soorten gebruiken ook echo's.")
+        ),
+        belief(
+            "napoleon", false,
+            listOf("Наполеон был очень маленького роста.", "Napoleon was very short.", "Napoleon byl velmi malý.", "Napoleon war sehr klein.", "Napoleon was heel klein."),
+            listOf("Около ста шестидесяти восьми сантиметров, обычный рост для того времени.", "He was about five foot six, an ordinary height for his time.", "Měřil asi sto šedesát osm centimetrů, na svou dobu běžná výška.", "Er war etwa ein Meter achtundsechzig groß, normal für seine Zeit.", "Hij was ongeveer een meter achtenzestig, gewoon voor zijn tijd.")
+        ),
         belief(
             "octopus", true,
             listOf("у осьминога три сердца.", "an octopus has three hearts.", "chobotnice má tři srdce.", "Ein Oktopus hat drei Herzen.", "een octopus heeft drie harten."),
@@ -255,79 +364,4 @@ object PolyglotRounds {
             listOf("Таких боевых шлемов не нашли: рога придумали художники и театр.", "No such battle helmets were ever found: artists and theatre invented the horns.", "Žádné takové bojové přilby se nenašly, rohy si vymysleli umělci a divadlo.", "Solche Kampfhelme wurden nie gefunden: Die Hörner erfanden Künstler und Theater.", "Zulke gevechtshelmen zijn nooit gevonden: kunstenaars en het theater verzonnen de hoorns.")
         )
     )
-}
-
-/** What the host says around a multilingual round, in the language of whoever is playing. */
-object PolyglotPhrases {
-    fun believeOrNot(lang: PartyLanguage, statement: String) = when (lang) {
-        RU -> "Верю или не верю: $statement"
-        EN -> "True or false: $statement"
-        CS -> "Pravda, nebo lež: $statement"
-        DE -> "Wahr oder falsch? $statement"
-        NL -> "Waar of niet waar: $statement"
-    }
-
-    fun yourTurn(lang: PartyLanguage, name: String) = when (lang) {
-        RU -> "Отвечает $name!"
-        EN -> "$name, your turn!"
-        CS -> "Na řadě je $name!"
-        DE -> "$name ist dran!"
-        NL -> "$name is aan de beurt!"
-    }
-
-    fun right(lang: PartyLanguage) = when (lang) {
-        RU -> "Верно!"
-        EN -> "Correct!"
-        CS -> "Správně!"
-        DE -> "Richtig!"
-        NL -> "Goed!"
-    }
-
-    fun wrong(lang: PartyLanguage) = when (lang) {
-        RU -> "Мимо!"
-        EN -> "Not quite!"
-        CS -> "Vedle!"
-        DE -> "Leider nicht!"
-        NL -> "Helaas niet!"
-    }
-
-    fun sayAgain(lang: PartyLanguage) = when (lang) {
-        RU -> "Не расслышал. Повтори, пожалуйста!"
-        EN -> "I didn't catch that. Please say it again!"
-        CS -> "Neslyšel jsem dobře. Zopakuj to, prosím!"
-        DE -> "Das habe ich nicht verstanden. Bitte noch einmal!"
-        NL -> "Dat heb ik niet verstaan. Zeg het nog eens!"
-    }
-
-    fun answer(lang: PartyLanguage, text: PolyglotText): String {
-        val said = text.answers.getValue(lang).first()
-        return when (text.isTrue) {
-            null -> when (lang) {
-                RU -> "Ответ: $said."
-                EN -> "The answer: $said."
-                CS -> "Odpověď: $said."
-                DE -> "Die Antwort: $said."
-                NL -> "Het antwoord: $said."
-            }
-            true -> when (lang) {
-                RU -> "Это правда! $said"
-                EN -> "It is true! $said"
-                CS -> "Je to pravda! $said"
-                DE -> "Das ist wahr! $said"
-                NL -> "Het is waar! $said"
-            }
-            false -> when (lang) {
-                RU -> "Это неправда! $said"
-                EN -> "It is false! $said"
-                CS -> "Je to lež! $said"
-                DE -> "Das ist falsch! $said"
-                NL -> "Het is niet waar! $said"
-            }
-        }
-    }
-
-    /** One line for the table: plain in one language, marked for the voice when there are several. */
-    fun inEach(languages: List<PartyLanguage>, text: (PartyLanguage) -> String): String =
-        if (languages.size == 1) "[${languages[0].code.uppercase()}] " + text(languages[0])
-        else languages.joinToString(" / ") { "[${it.code.uppercase()}] " + text(it) }
 }

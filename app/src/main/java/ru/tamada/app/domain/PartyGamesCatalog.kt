@@ -2,11 +2,25 @@ package ru.tamada.app.domain
 
 import ru.tamada.ipc.IpcConstants
 
-enum class GameCategory(val titleRu: String, val emoji: String, val soloFriendly: Boolean = true) {
+/** @param madeByTamada endless rounds made up and judged on the phone: there is nothing to ask an AI for */
+enum class GameCategory(
+    val titleRu: String,
+    val emoji: String,
+    val soloFriendly: Boolean = true,
+    val madeByTamada: Boolean = false
+) {
     TRUTH_OR_FAKE("Верю — не верю", "🤔", true),
     WOULD_YOU_RATHER("Что бы ты выбрал?", "⚖️", true),
     SOLO_TRIVIA("Блиц-викторина", "🧠", true),
     THREE_CLUES("3 подсказки", "🔍", true),
+    NAME_MANY("Назови побольше", "🧺", madeByTamada = true),
+    MEMORY("Запомни и повтори", "🐘", madeByTamada = true),
+    ODD_ONE("Что лишнее?", "🧩", madeByTamada = true),
+    QUICK_MATH("Быстрый счёт", "➗", madeByTamada = true),
+    TRANSLATOR("Переводчик", "🌍", madeByTamada = true),
+    PROVERBS("Закончи пословицу", "📜"),
+    TONGUE_TWISTERS("Скороговорки", "👅", madeByTamada = true),
+    TABLE_CONTESTS("Конкурсы за столом", "🏅", soloFriendly = false),
     TWENTY_QUESTIONS("20 вопросов", "❓", true),
     DANETKI("Данетки", "🕵️", true),
     GUESS_MOVIE("Угадай фильм", "🎬", true),
@@ -29,13 +43,47 @@ data class GameCard(
     val isKidsFriendly: Boolean = true,
     val preSfxId: String = IpcConstants.Sfx.DRUMROLL,
     /** Set for rounds written in every language; [prompt] and [answerOrHint] then show the languages in play. */
-    val polyglot: PolyglotText? = null
+    val polyglot: PolyglotText? = null,
+    /** The answer has to be given in this language, whatever the player speaks. */
+    val answerIn: PartyLanguage? = null,
+    /** Shown instead of [prompt] when the prompt is only for the ears. */
+    val shownPrompt: String? = null,
+    /** Made up on the spot, so it never runs out. */
+    val isGenerated: Boolean = false
 ) {
+    /** The table itself sees who has won. */
+    val isContest: Boolean get() = category == GameCategory.TABLE_CONTESTS
+
+    val screenPrompt: String get() = shownPrompt ?: prompt
+
+    /**
+     * Words to listen for. A hint must not give the answer away, or the recognizer would hear it in a wrong one,
+     * so it has all the words of the theme, all the options or all the answers of the category. Only a chain to
+     * repeat has its own words: they are unlike each other, and on recordings none was heard unless it was said.
+     */
+    fun wordsToExpect(lang: PartyLanguage): List<String> = when (val rule = polyglot?.rule) {
+        is AnswerRule.ManyOf -> rule.theme.words.flatMap { it.variants.getValue(lang) }
+        is AnswerRule.InOrder -> rule.words.getValue(lang)
+        is AnswerRule.Named -> when {
+            rule.theme != null -> rule.theme.words.flatMap { it.variants.getValue(lang) }
+            rule.decoys.isNotEmpty() -> rule.decoys.getValue(lang) + polyglot.answers.getValue(lang)
+            else -> (PolyglotRounds.rounds + FolkRounds.rounds).filter { it.category == category }
+                .mapNotNull { it.polyglot }.filter { it.rule is AnswerRule.Named }.flatMap { it.answers.getValue(lang) }
+        }
+        else -> emptyList()
+    }
+
     fun inLanguages(languages: List<PartyLanguage>): GameCard {
         val text = polyglot ?: return this
+        // Whoever speaks the language of the answer is not told it by the question.
+        val asked = languages.filter { it != answerIn }.ifEmpty { languages }
         return copy(
-            prompt = PolyglotPhrases.inEach(languages) { text.prompts.getValue(it) },
-            answerOrHint = PolyglotPhrases.inEach(languages) { PolyglotPhrases.answer(it, text) }
+            prompt = PolyglotPhrases.inEach(asked) { text.prompts.getValue(it) },
+            shownPrompt = text.shown?.let { shown -> PolyglotPhrases.inEach(asked) { shown.getValue(it) } },
+            answerOrHint = when (text.rule) {
+                is AnswerRule.Repeat, AnswerRule.ByTable -> null
+                else -> PolyglotPhrases.inEach(asked) { PolyglotPhrases.answer(it, text, answerIn) }
+            }
         )
     }
 }

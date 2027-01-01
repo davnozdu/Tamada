@@ -106,10 +106,9 @@ class OnDeviceSpeech(context: Context) {
     /**
      * Listens until the speaker has finished and returns what was said; empty when nobody spoke.
      * @param languageTag such as "cs-CZ"
-     * @param long a story with pauses for thought instead of a short answer
      * @param onHeard the words so far, for the screen
      */
-    suspend fun listen(languageTag: String, long: Boolean, onHeard: (String) -> Unit): String =
+    suspend fun listen(languageTag: String, manner: Listening, onHeard: (String) -> Unit): String =
         withContext(onSpeechThread) {
             val pack = SpeechPack.of(languageTag) ?: throw IOException("язык $languageTag не поддерживается")
             finishNow = false
@@ -118,7 +117,8 @@ class OnDeviceSpeech(context: Context) {
                 val chunk = ShortArray(NativeSpeech.RATE / 10)
                 model(pack).listen(
                     language = languageTag.substringBefore('-').lowercase(),
-                    end = if (long) EndOfSpeech.ofStory() else EndOfSpeech.ofAnswer(),
+                    words = manner.words,
+                    end = manner.end(),
                     onHeard = onHeard
                 ) {
                     currentCoroutineContext().ensureActive()

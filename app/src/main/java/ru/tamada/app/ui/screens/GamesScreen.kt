@@ -37,13 +37,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import ru.tamada.app.domain.AnswerRule
 import ru.tamada.app.domain.CellState
+import ru.tamada.app.domain.GameCard
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.GameCompetitionMode
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.PartyLanguage
 import ru.tamada.app.domain.VoiceBattleshipEngine
+import ru.tamada.app.domain.WordCounter
 import ru.tamada.app.ipc.SpeechText
+import ru.tamada.app.speech.Listening
 import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.ui.TamadaUiState
 
@@ -75,6 +79,7 @@ fun GamesScreen(
     onListen: OnDeviceListener,
     onResetScoreboard: () -> Unit,
     onAnnounceWinner: () -> Unit,
+    onContestWon: (winner: String?) -> Unit,
     onToggleLanguage: (PartyLanguage) -> Unit,
     onStartBattleship: () -> Unit,
     onFireBattleship: (Int, Int) -> Unit
@@ -83,9 +88,6 @@ fun GamesScreen(
     val card = state.activeGameCard
     var secretOverlayOpen by remember { mutableStateOf(false) }
     var secretRevealed by remember { mutableStateOf(false) }
-    // Saveable: the dictation dialog is another app and may outlive this screen.
-    var pendingSpeechLang by rememberSaveable { mutableStateOf<PartyLanguage?>(null) }
-    val dictate = rememberDictation(onListen) { spoken -> onSpokenGameAnswer(spoken, pendingSpeechLang) }
     val bookPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -296,7 +298,7 @@ fun GamesScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        SpeechText.forScreen(card.prompt),
+                        SpeechText.forScreen(card.screenPrompt),
                         style = MaterialTheme.typography.titleMedium
                     )
 
@@ -347,46 +349,10 @@ fun GamesScreen(
                         }
                     }
 
-                    val activeLangs = sb.activePlayerLanguage?.let { listOf(it) }
-                        ?: state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
-                    val speech = state.speechModels
-                    if (speech.isSupported && activeLangs.any { SpeechPack.of(it.bcp47) !in speech.ready }) {
-                        Text(
-                            "Чтобы Тамада сам слышал ответы без интернета, скачайте языки в ⚙️ Настройках → «Распознавание речи».",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    if (activeLangs.size == 1) {
-                        val lang = activeLangs.first()
-                        Button(
-                            onClick = {
-                                pendingSpeechLang = lang
-                                dictate(lang.bcp47, "Скажи ответ (${lang.label}) или «кинь кубики»")
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("🎙 Ответить голосом (${lang.code.uppercase()})")
-                        }
+                    if (card.isContest) {
+                        ContestWinner(state, onContestWon, onSetCompetitionMode)
                     } else {
-                        Text(
-                            "🎙 Ответить голосом на своём языке (проверка работает на всех языках):",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            activeLangs.forEach { lang ->
-                                Button(
-                                    onClick = {
-                                        pendingSpeechLang = lang
-                                        dictate(lang.bcp47, "Speak answer (${lang.label})")
-                                    }
-                                ) {
-                                    Text("🎙 ${lang.label}")
-                                }
-                            }
-                        }
+                        SpokenAnswer(card, state, onListen, onSpokenGameAnswer)
                     }
 
                     if (!card.answerOrHint.isNullOrBlank()) {
@@ -615,5 +581,103 @@ fun GamesScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** Microphone buttons, one for each language of whoever answers now. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpokenAnswer(
+    card: GameCard,
+    state: TamadaUiState,
+    onListen: OnDeviceListener,
+    onAnswer: (String, PartyLanguage?) -> Unit
+) {
+    // Saveable: the dictation dialog is another app and may outlive this screen.
+    var pendingSpeechLang by rememberSaveable { mutableStateOf<PartyLanguage?>(null) }
+    val players = state.scoreboard.activePlayerLanguage?.let { listOf(it) }
+        ?: state.plan.scenario.languages.ifEmpty { listOf(PartyLanguage.RU) }
+    val languages = card.answerIn?.let { listOf(it) } ?: players
+    val dictate = rememberDictation(onListen, { listeningTo(card, it, players) }) { onAnswer(it, pendingSpeechLang) }
+
+    val speech = state.speechModels
+    if (speech.isSupported && languages.any { SpeechPack.of(it.bcp47) !in speech.ready }) {
+        Text(
+            "Чтобы Тамада сам слышал ответы без интернета, скачайте языки в ⚙️ Настройках → «Распознавание речи».",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+    if (languages.size == 1) {
+        val lang = languages.first()
+        Button(
+            onClick = {
+                pendingSpeechLang = lang
+                dictate(lang.bcp47, "Скажи ответ (${lang.label}) или «кинь кубики»")
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("🎙 Ответить голосом (${lang.code.uppercase()})")
+        }
+    } else {
+        Text(
+            "🎙 Ответить голосом на своём языке (проверка работает на всех языках):",
+            style = MaterialTheme.typography.labelMedium
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            languages.forEach { lang ->
+                Button(
+                    onClick = {
+                        pendingSpeechLang = lang
+                        dictate(lang.bcp47, "Speak answer (${lang.label})")
+                    }
+                ) {
+                    Text("🎙 ${lang.label}")
+                }
+            }
+        }
+    }
+}
+
+private fun listeningTo(card: GameCard, languageTag: String, players: List<PartyLanguage>): Listening {
+    val text = card.polyglot ?: return Listening()
+    val spoken = PartyLanguage.entries.first { it.bcp47 == languageTag }
+    val rule = text.rule as? AnswerRule.ManyOf
+    return Listening(
+        seconds = rule?.seconds,
+        words = card.wordsToExpect(spoken),
+        progress = rule?.let { { heard -> "Засчитано: ${WordCounter.namedIn(heard, it.theme, players).size} из ${it.goal}" } }
+    )
+}
+
+/** In a contest people compete with each other, and the table sees who has won. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ContestWinner(
+    state: TamadaUiState,
+    onWon: (String?) -> Unit,
+    onSetCompetitionMode: (GameCompetitionMode) -> Unit
+) {
+    if (state.scoreboard.mode != GameCompetitionMode.INDIVIDUAL_TURNS) {
+        Text("В конкурсах люди соревнуются друг с другом, поэтому очки получает каждый сам.", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(
+            onClick = { onSetCompetitionMode(GameCompetitionMode.INDIVIDUAL_TURNS) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("${GameCompetitionMode.INDIVIDUAL_TURNS.emoji} Считать очки каждому")
+        }
+        return
+    }
+    Text("🏅 Кто победил?", style = MaterialTheme.typography.labelMedium)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        state.scoreboard.players.forEach { name ->
+            Button(onClick = { onWon(name) }, enabled = !state.showGameAnswer) { Text(name) }
+        }
+        OutlinedButton(onClick = { onWon(null) }, enabled = !state.showGameAnswer) { Text("🤝 Ничья") }
     }
 }
