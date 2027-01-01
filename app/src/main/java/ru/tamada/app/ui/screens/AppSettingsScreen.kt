@@ -2,8 +2,6 @@ package ru.tamada.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,15 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import ru.tamada.app.BuildConfig
+import ru.tamada.app.audio.CloudMusicService
+import ru.tamada.app.domain.MusicApprovalTimeoutPolicy
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.llm.LlmProviderType
 import ru.tamada.app.llm.ReasoningEffort
@@ -39,15 +33,17 @@ import ru.tamada.app.speech.SpeechPack
 import ru.tamada.app.telegram.TelegramDiscoveredChat
 import ru.tamada.app.ui.TamadaUiState
 
-/**
- * Dedicated Global App Settings screen (accessible from Home TopAppBar):
- * LLM provider / keys / models / reasoning / Vision, Telegram Bot, Skaz & Raya IPC,
- * Local Neural Benchmark, and GitHub Auto-Updates.
- */
-@OptIn(ExperimentalLayoutApi::class)
+/** A section that another screen may lead to. */
+enum class SettingsSection { SPEECH, TELEGRAM, MUSIC }
+
+/** Settings of the app itself, the same for every party: closed sections that say what is set in them. */
 @Composable
 fun AppSettingsScreen(
     state: TamadaUiState,
+    openedOn: SettingsSection?,
+    onSelectMusicService: (CloudMusicService) -> Unit,
+    onSelectMusicPolicy: (MusicApprovalTimeoutPolicy) -> Unit,
+    onSelectDanceLimit: (Int) -> Unit,
     onReconnectIpc: () -> Unit,
     onSelectLlmProvider: (LlmProviderType) -> Unit,
     onUpdateLlmBaseUrl: (String) -> Unit,
@@ -81,347 +77,240 @@ fun AppSettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. LLM Provider & Keys
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("🧠 Мозг конференсье (LLM и ключи)", style = MaterialTheme.typography.titleMedium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+        if (state.speechModels.isSupported) {
+            SpeechModels(
+                state.speechModels, openedOn == SettingsSection.SPEECH, onDownloadSpeech, onCancelSpeechDownload, onDeleteSpeech
+            )
+        }
+
+        val llm = state.llmConfig
+        val isLlmReady = when (llm.provider) {
+            LlmProviderType.RAYA_LOCAL -> state.rayaState == IpcConnectionState.CONNECTED
+            LlmProviderType.CHATGPT_SUBSCRIPTION -> state.chatGptSubSignedIn
+            else -> llm.apiKey.isNotBlank() || !llm.provider.requiresApiKey
+        }
+        Section("🧠 Искусственный интеллект", llm.provider.titleRu + if (isLlmReady) "" else ": не подключён") {
+            Hint("Пишет сценарий, придумывает раунды и отвечает гостям. Игры из запаса идут и без него.")
+            Choice(LlmProviderType.entries, { it.titleRu }, { it == llm.provider }, onSelectLlmProvider)
+
+            if (llm.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
+                Text(
+                    if (state.chatGptSubSignedIn) {
+                        "🟢 Подписка ChatGPT подключена (${state.chatGptSubEmail ?: "аккаунт активен"})"
+                    } else {
+                        "Войдите через официальный «Sign in with ChatGPT» — токены берутся из вашей подписки, лимит управляется в chatgpt.com/settings/usage."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSignInChatGptSub,
+                        enabled = !state.isSigningInChatGpt
+                    ) {
+                        Text(
+                            when {
+                                state.isSigningInChatGpt -> "Ждём вход в браузере…"
+                                state.chatGptSubSignedIn -> "🔄 Переподключить"
+                                else -> "🔐 Войти через подписку ChatGPT"
+                            }
+                        )
+                    }
+                    if (state.chatGptSubSignedIn) {
+                        OutlinedButton(onClick = onSignOutChatGptSub) {
+                            Text("Выйти")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = llm.model,
+                    onValueChange = onUpdateLlmModel,
+                    label = { Text("Выбранная модель подписки") },
+                    placeholder = { Text("Нажмите «Показать модели» после входа") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (llm.provider != LlmProviderType.RAYA_LOCAL) {
+                OutlinedTextField(
+                    value = llm.baseUrl,
+                    onValueChange = onUpdateLlmBaseUrl,
+                    label = { Text("Адрес сервера (Base URL)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = llm.model,
+                    onValueChange = onUpdateLlmModel,
+                    label = { Text("Модель (например, ${llm.provider.defaultModel})") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = llm.apiKey,
+                    onValueChange = onUpdateLlmApiKey,
+                    label = { Text("API-ключ") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (llm.provider != LlmProviderType.RAYA_LOCAL) {
+                if (state.availableModels.isNotEmpty()) {
+                    Text("Доступные модели", style = MaterialTheme.typography.labelMedium)
+                    Choice(state.availableModels.take(12), { it }, { it == llm.model }, onUpdateLlmModel)
+                }
+
+                Text("Насколько долго думать", style = MaterialTheme.typography.labelMedium)
+                Choice(ReasoningEffort.entries, { it.titleRu }, { it == llm.reasoningEffort }, onSelectReasoningEffort)
+
+                if (llm.provider.supportsVision) {
+                    ToggleRow("Показывать ИИ снимок стола", "Уменьшенный, чтобы тратить меньше", llm.enableCloudVision, onToggleCloudVision)
+                    if (llm.enableCloudVision) {
+                        Choice(listOf(10, 15, 30), { "Раз в $it с" }, { it == llm.visionIntervalSeconds }, onSelectVisionInterval)
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (llm.provider != LlmProviderType.RAYA_LOCAL) {
+                    OutlinedButton(
+                        onClick = onFetchModels,
+                        enabled = !state.isFetchingModels
+                    ) {
+                        Text(if (state.isFetchingModels) "Загружаем…" else "Показать модели")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onTestLlm,
+                    enabled = !state.isTestingLlm
                 ) {
-                    LlmProviderType.entries.forEach { provider ->
-                        FilterChip(
-                            selected = state.llmConfig.provider == provider,
-                            onClick = { onSelectLlmProvider(provider) },
-                            label = { Text(provider.titleRu) }
+                    Text(if (state.isTestingLlm) "Проверяем…" else "Проверить связь")
+                }
+            }
+
+            state.llmTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+
+        Section("🎵 Музыка", state.cloudMusicService.labelRu, initiallyOpen = openedOn == SettingsSection.MUSIC) {
+            Text("Чем включать", style = MaterialTheme.typography.labelLarge)
+            Choice(CloudMusicService.entries, { it.labelRu }, { it == state.cloudMusicService }, onSelectMusicService)
+            if (state.cloudMusicService.opensAnotherApp) {
+                Hint("⚠️ ${state.cloudMusicService.labelRu} открывается поверх Тамады: пока он на экране, камера и микрофон не работают.")
+            }
+            Text("Если никто не ответил на заявку гостя", style = MaterialTheme.typography.labelLarge)
+            Choice(MusicApprovalTimeoutPolicy.entries, { it.labelRu }, { it == state.musicTimeoutPolicy }, onSelectMusicPolicy)
+            Text("Остановить танцы", style = MaterialTheme.typography.labelLarge)
+            Choice(
+                listOf(10, 15, 25, 0), { if (it == 0) "Не останавливать" else "Через $it мин" }, { it == state.danceLimitMinutes },
+                onSelectDanceLimit
+            )
+            Text("Свой сервер Plex", style = MaterialTheme.typography.labelLarge)
+            Hint("Тамада находит треки в вашей коллекции и играет их сам, не занимая экран.")
+            OutlinedTextField(
+                value = state.plexServerUrl,
+                onValueChange = onUpdatePlexUrl,
+                label = { Text("URL сервера (например, http://192.168.1.50:32400)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = state.plexToken,
+                onValueChange = onUpdatePlexToken,
+                label = { Text("X-Plex-Token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = onTestPlex,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("🔍 Проверить подключение к Plex")
+            }
+            state.plexStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        Section(
+            "✈️ Telegram-бот",
+            state.telegramConfig.botUsername ?: if (state.telegramConfig.botToken.isBlank()) "Не подключён" else "Токен указан",
+            initiallyOpen = openedOn == SettingsSection.TELEGRAM
+        ) {
+            Hint("Бот встречает гостей, раздаёт им тайные миссии, принимает заявки на музыку и зовёт к столу.")
+            OutlinedTextField(
+                value = state.telegramConfig.botToken,
+                onValueChange = onUpdateTelegramToken,
+                label = { Text("Токен бота от @BotFather") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "В общей группе сделайте бота администратором: иначе Telegram не покажет ему кубики и обычные сообщения гостей.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onVerifyTelegramBot,
+                    enabled = !state.isBusyTelegram
+                ) {
+                    Text("Проверить бота")
+                }
+                OutlinedButton(
+                    onClick = onDiscoverTelegramGuests,
+                    enabled = !state.isBusyTelegram
+                ) {
+                    Text("🔍 Найти гостей")
+                }
+            }
+            state.telegramStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (state.discoveredTelegramChats.isNotEmpty()) {
+                Chips {
+                    state.discoveredTelegramChats.forEach { chat ->
+                        AssistChip(
+                            onClick = { onBindTelegramChat(chat) },
+                            label = { Text("${if (chat.isGroup) "👥" else "👤"} + ${chat.displayName}") }
                         )
                     }
                 }
-
-                if (state.llmConfig.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
-                    Text(
-                        if (state.chatGptSubSignedIn) {
-                            "🟢 Подписка ChatGPT подключена (${state.chatGptSubEmail ?: "аккаунт активен"})"
-                        } else {
-                            "Войдите через официальный «Sign in with ChatGPT» — токены берутся из вашей подписки, лимит управляется в chatgpt.com/settings/usage."
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onSignInChatGptSub,
-                            enabled = !state.isSigningInChatGpt
-                        ) {
-                            Text(
-                                when {
-                                    state.isSigningInChatGpt -> "Ждём вход в браузере..."
-                                    state.chatGptSubSignedIn -> "🔄 Переподключить"
-                                    else -> "🔐 Войти через подписку ChatGPT"
-                                }
-                            )
-                        }
-                        if (state.chatGptSubSignedIn) {
-                            OutlinedButton(onClick = onSignOutChatGptSub) {
-                                Text("Выйти")
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = state.llmConfig.model,
-                        onValueChange = onUpdateLlmModel,
-                        label = { Text("Выбранная модель подписки") },
-                        placeholder = { Text("Нажмите «Загрузить модели» после входа") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
-                    OutlinedTextField(
-                        value = state.llmConfig.baseUrl,
-                        onValueChange = onUpdateLlmBaseUrl,
-                        label = { Text("OpenAI-совместимый Base URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = state.llmConfig.model,
-                        onValueChange = onUpdateLlmModel,
-                        label = { Text("Модель (например, ${state.llmConfig.provider.defaultModel})") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = state.llmConfig.apiKey,
-                        onValueChange = onUpdateLlmApiKey,
-                        label = { Text("API-ключ") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
-                    if (state.availableModels.isNotEmpty()) {
-                        Text("Доступные модели (нажмите для выбора):", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            state.availableModels.take(12).forEach { modelId ->
-                                FilterChip(
-                                    selected = state.llmConfig.model == modelId,
-                                    onClick = { onUpdateLlmModel(modelId) },
-                                    label = { Text(modelId) }
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Уровень мышления (reasoning_effort):", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ReasoningEffort.entries.forEach { effort ->
-                            FilterChip(
-                                selected = state.llmConfig.reasoningEffort == effort,
-                                onClick = { onSelectReasoningEffort(effort) },
-                                label = { Text(effort.titleRu) }
-                            )
-                        }
-                    }
-
-                    if (state.llmConfig.provider.supportsVision) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = state.llmConfig.enableCloudVision,
-                                onCheckedChange = onToggleCloudVision
-                            )
-                            Text("Анализ фото стола через Vision (512px, экономно)", style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (state.llmConfig.enableCloudVision) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf(10, 15, 30).forEach { sec ->
-                                    FilterChip(
-                                        selected = state.llmConfig.visionIntervalSeconds == sec,
-                                        onClick = { onSelectVisionInterval(sec) },
-                                        label = { Text("Кадр раз в $sec сек") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.llmConfig.provider != LlmProviderType.RAYA_LOCAL) {
-                        OutlinedButton(
-                            onClick = onFetchModels,
-                            enabled = !state.isFetchingModels
-                        ) {
-                            Text(if (state.isFetchingModels) "Загрузка..." else "Загрузить модели")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onTestLlm,
-                        enabled = !state.isTestingLlm
-                    ) {
-                        Text(if (state.isTestingLlm) "Проверяем..." else "Проверить связь")
-                    }
-                }
-
-                state.llmTestStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
 
-        // 2. Telegram Bot
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        val helpers = listOf("Skaz" to state.skazState, "Рая" to state.rayaState)
+        Section(
+            "🔊 Голос и слух",
+            helpers.joinToString(", ") { (app, link) -> if (link == IpcConnectionState.CONNECTED) "$app на связи" else "$app не на связи" }
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "✈️ Telegram-бот" + (state.telegramConfig.botUsername?.let { " ($it)" } ?: ""),
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    "Авто-сбор гостей (селфи + голос), секретные задания в личку и вызов к столу.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedTextField(
-                    value = state.telegramConfig.botToken,
-                    onValueChange = onUpdateTelegramToken,
-                    label = { Text("Токен бота от @BotFather") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "В общей группе сделайте бота администратором: иначе Telegram не покажет ему кубики и обычные сообщения гостей.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onVerifyTelegramBot,
-                        enabled = !state.isBusyTelegram
-                    ) {
-                        Text("Проверить бота")
-                    }
-                    OutlinedButton(
-                        onClick = onDiscoverTelegramGuests,
-                        enabled = !state.isBusyTelegram
-                    ) {
-                        Text("🔍 Найти гостей")
-                    }
-                }
-                state.telegramStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (state.discoveredTelegramChats.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        state.discoveredTelegramChats.forEach { chat ->
-                            val prefix = if (chat.isGroup) "👥 " else "👤 "
-                            FilterChip(
-                                selected = false,
-                                onClick = { onBindTelegramChat(chat) },
-                                label = { Text("$prefix+ ${chat.displayName}") }
-                            )
-                        }
-                    }
-                }
+            Hint("Skaz озвучивает Тамаду, Рая слушает застолье. Без них говорит голос телефона, а ответы в играх Тамада слышит сам.")
+            helpers.forEach { (app, link) -> SettingsIpcRow(app, link) }
+            OutlinedButton(onClick = onReconnectIpc) { Text("Подключить снова") }
+        }
+
+        Section("📦 Обновления", "Установлена версия ${BuildConfig.VERSION_NAME}") {
+            OutlinedButton(onClick = onCheckUpdate, enabled = !state.isCheckingUpdate) {
+                Text(if (state.isCheckingUpdate) "Проверяем…" else "Проверить обновление")
             }
-        }
-
-        // 3. IPC Status (Skaz + Raya)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("🔗 Связка приложений (AIDL IPC)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onReconnectIpc) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Переподключить IPC")
-                    }
-                }
-                SettingsIpcRow("Skaz (Голос + Freesound + Музыка)", state.skazState)
-                SettingsIpcRow("Рая (Уши + STT + LLM)", state.rayaState)
-            }
-        }
-
-        // Speech recognition inside Tamada
-        if (state.speechModels.isSupported) {
-            SpeechModelsCard(state.speechModels, onDownloadSpeech, onCancelSpeechDownload, onDeleteSpeech)
-        }
-
-        // 4. Local Neural Benchmark
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("⚡ Локальные нейросети (3 модели)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = onRunBenchmark,
-                        enabled = !state.isRunningBenchmark
-                    ) {
-                        Text(if (state.isRunningBenchmark) "Замер..." else "Бенчмарк")
-                    }
-                }
-                state.benchmarkReport?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                } ?: Text(
-                    "Замерит FaceDetector + PoseLandmarker + ObjectDetector (EfficientDet INT8) на CPU и GPU + JPEG 512px.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        // 5. Plex Media Server (personal cloud music played 100% in background!)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("🟠 Plex Media Server (своя музыка в фоне)", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Подключите свой сервер Plex — Тамада будет искать треки по вашей коллекции и играть их 100% в фоне без включения экрана.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedTextField(
-                    value = state.plexServerUrl,
-                    onValueChange = onUpdatePlexUrl,
-                    label = { Text("URL сервера (например, http://192.168.1.50:32400)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = state.plexToken,
-                    onValueChange = onUpdatePlexToken,
-                    label = { Text("X-Plex-Token") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = onTestPlex,
+            state.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            val update = state.availableUpdate
+            if (update != null && update.apkDownloadUrl != null) {
+                Button(
+                    onClick = onInstallUpdate,
+                    enabled = state.updateDownloadProgress == null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("🔍 Проверить подключение к Plex")
-                }
-                state.plexStatus?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    val pct = state.updateDownloadProgress
+                    Text(if (pct != null) "Загрузка: $pct%" else "Скачать и установить ${update.tagName}")
                 }
             }
         }
 
-        // 6. GitHub Releases Auto-Update
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("📦 Обновления (GitHub Releases)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = onCheckUpdate,
-                        enabled = !state.isCheckingUpdate
-                    ) {
-                        Text(if (state.isCheckingUpdate) "Проверка..." else "Проверить")
-                    }
-                }
-                state.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                val update = state.availableUpdate
-                if (update != null && update.apkDownloadUrl != null) {
-                    Button(
-                        onClick = onInstallUpdate,
-                        enabled = state.updateDownloadProgress == null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        val pct = state.updateDownloadProgress
-                        Text(if (pct != null) "Загрузка: $pct%" else "Скачать и установить ${update.tagName}")
-                    }
-                }
+        Section("⚡ Скорость камеры", "Проверка нейросетей на этом телефоне") {
+            Hint("Измеряет, как быстро телефон находит на кадре лица, позы и предметы.")
+            OutlinedButton(onClick = onRunBenchmark, enabled = !state.isRunningBenchmark) {
+                Text(if (state.isRunningBenchmark) "Измеряем…" else "Измерить")
             }
+            state.benchmarkReport?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -439,55 +328,52 @@ private fun SettingsIpcRow(label: String, state: IpcConnectionState) {
 }
 
 @Composable
-private fun SpeechModelsCard(
+private fun SpeechModels(
     models: OnDeviceSpeech.Models,
+    initiallyOpen: Boolean,
     onDownload: (List<SpeechPack>) -> Unit,
     onCancel: () -> Unit,
     onDelete: (SpeechPack) -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    val ready = SpeechPack.entries.filter { it in models.ready }
+    Section(
+        "🎙 Распознавание речи",
+        if (ready.isEmpty()) "Не скачано: слушать ответы будет голосовой ввод телефона" else "Скачано: " + ready.joinToString(", ") { it.titleRu.lowercase() },
+        initiallyOpen = initiallyOpen || ready.isEmpty()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("🎙 Распознавание речи без интернета", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Модели TinyASR от Telegram: слушают ответы в играх, звук не покидает телефон. Для языка без модели Тамада открывает голосовой ввод телефона.",
-                style = MaterialTheme.typography.bodySmall
-            )
-            models.problem?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall) }
-            SpeechPack.entries.forEach { pack ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val isReady = pack in models.ready
-                    Text(
-                        (if (isReady) "🟢 " else "") + "${pack.titleRu} (${pack.megabytes} МБ)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f)
+        Hint("Нейросети TinyASR от Telegram слушают ответы в играх прямо на телефоне, без интернета.")
+        models.problem?.let { Text("⚠️ $it", style = MaterialTheme.typography.bodySmall) }
+        SpeechPack.entries.forEach { pack ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val isReady = pack in models.ready
+                Text(
+                    (if (isReady) "🟢 " else "") + "${pack.titleRu} (${pack.megabytes} МБ)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                when {
+                    isReady -> DeleteButton(
+                        question = "Удалить распознавание: ${pack.titleRu.lowercase()}?",
+                        explanation = "Модель можно скачать снова.",
+                        onConfirmed = { onDelete(pack) }
                     )
-                    when {
-                        isReady -> DeleteButton(
-                            question = "Удалить распознавание: ${pack.titleRu.lowercase()}?",
-                            explanation = "Модель можно скачать снова.",
-                            onConfirmed = { onDelete(pack) }
-                        )
-                        models.downloading == pack -> Text("${models.percent} %", style = MaterialTheme.typography.bodyMedium)
-                        models.downloading == null -> OutlinedButton(onClick = { onDownload(listOf(pack)) }) { Text("Скачать") }
-                    }
+                    models.downloading == pack -> Text("${models.percent} %", style = MaterialTheme.typography.bodyMedium)
+                    models.downloading == null -> OutlinedButton(onClick = { onDownload(listOf(pack)) }) { Text("Скачать") }
                 }
             }
-            val missing = SpeechPack.entries.filter { it !in models.ready }
-            when {
-                models.downloading != null -> {
-                    LinearProgressIndicator(progress = { models.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                    OutlinedButton(onClick = onCancel) { Text("Остановить") }
-                }
-                missing.size > 1 -> Button(onClick = { onDownload(missing) }) {
-                    Text("Скачать все (${missing.sumOf { it.megabytes }} МБ)")
-                }
+        }
+        val missing = SpeechPack.entries.filter { it !in models.ready }
+        when {
+            models.downloading != null -> {
+                LinearProgressIndicator(progress = { models.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                OutlinedButton(onClick = onCancel) { Text("Остановить") }
+            }
+            missing.size > 1 -> Button(onClick = { onDownload(missing) }) {
+                Text("Скачать все (${missing.sumOf { it.megabytes }} МБ)")
             }
         }
     }

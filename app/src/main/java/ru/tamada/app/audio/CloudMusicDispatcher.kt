@@ -21,14 +21,17 @@ enum class CloudMusicService(
     val packageName: String?
 ) {
     NONE("🔇 Без музыки", null),
-    SKAZ("🎵 Skaz (фон)", null),
-    PLEX("🟠 Plex (фон)", "com.plexapp.android"),
+    SKAZ("🎵 Skaz", null),
+    PLEX("🟠 Plex", "com.plexapp.android"),
     YOUTUBE_MUSIC("▶️ YouTube Music", "com.google.android.apps.youtube.music"),
     SPOTIFY("🟢 Spotify", "com.spotify.music"),
     APPLE_MUSIC("🍎 Apple Music", "com.apple.android.music");
 
+    /** Such a player covers Tamada and takes its camera and microphone away. */
+    val opensAnotherApp: Boolean get() = this == YOUTUBE_MUSIC || this == SPOTIFY || this == APPLE_MUSIC
+
     companion object {
-        /** The other players open over Tamada and take its camera and microphone away, so they are never a default. */
+        /** A player that opens another app is never a default. */
         fun default(plex: PlexConfig): CloudMusicService =
             if (plex.serverUrl.isNotBlank() && plex.token.isNotBlank()) PLEX else NONE
     }

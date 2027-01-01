@@ -10,10 +10,14 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.json.JSONObject
 import ru.tamada.app.audio.CloudMusicService
 import ru.tamada.app.audio.PlexConfig
 import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.Guest
+import ru.tamada.app.domain.PartyOccasion
+import ru.tamada.app.domain.PartyPlan
+import ru.tamada.app.domain.ScenarioSettings
 import java.io.File
 import java.lang.reflect.Proxy
 
@@ -90,6 +94,20 @@ class EventStorageTest {
 
         assertTrue(exists("g1"))
         assertEquals(first.voiceSamplePath, storage.loadGuestDirectory().single().voiceSamplePath)
+    }
+
+    /** Until 0.30 a solo or a children's evening could be chosen as the format, next to quite another occasion. */
+    @Test
+    fun theOldFormatOfAnEveningBecomesItsOccasion() {
+        fun occasionOf(mode: String): PartyOccasion {
+            val file = storage.exportEventToFile(EventCard(id = "e1", plan = PartyPlan(scenario = ScenarioSettings(occasion = PartyOccasion.OLD_FRIENDS))))
+            val old = JSONObject(file.readText())
+            old.getJSONObject("plan").put("mode", mode)
+            return storage.importEventFromJson(old.toString()).getOrThrow().plan.scenario.occasion
+        }
+        assertEquals(PartyOccasion.SOLO_EVENING, occasionOf("SOLO_COMPANION"))
+        assertEquals(PartyOccasion.KIDS_PARTY, occasionOf("KIDS"))
+        assertEquals(PartyOccasion.OLD_FRIENDS, occasionOf("ADULT"))
     }
 
     @Test

@@ -28,8 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,15 +35,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +55,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -72,6 +72,7 @@ import ru.tamada.app.vision.LocalVisionMetrics
 import ru.tamada.app.vision.TableVisionAnalyzer
 import java.util.concurrent.Executors
 
+/** The evening itself: the camera, what Tamada does now, and the rest in sections. */
 @Composable
 fun LiveHostScreen(
     state: TamadaUiState,
@@ -92,6 +93,7 @@ fun LiveHostScreen(
     onCancelFloor: () -> Unit,
     onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
     onToggleMusic: () -> Unit,
+    onStartDanceBreak: () -> Unit,
     onSetZoom: (Float) -> Unit,
     onFlipCamera: () -> Unit,
     onToggleAutoPhoto: (Boolean) -> Unit,
@@ -106,54 +108,83 @@ fun LiveHostScreen(
     onAnnounceOscars: () -> Unit,
     onApproveMusic: (Int) -> Unit,
     onRejectMusic: (Int) -> Unit,
-    onCycleDanceLimit: () -> Unit,
     onToggleAutoVideo: (Boolean) -> Unit,
     onToastVideoSaved: (String) -> Unit,
     onStartChildPoem: () -> Unit,
-    onCycleCloudMusic: () -> Unit,
-    onCycleMusicTimeout: () -> Unit
+    onOpenMusicSettings: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        LivePanel(
-            state = state,
-            hasCameraPermission = hasCameraPermission,
-            onVisionMetrics = onVisionMetrics,
-            onVisionSnapshot = onVisionSnapshot,
-            onTriggerAction = onTriggerAction,
-            onCycleGuestMood = onCycleGuestMood,
-            onToggleSlowMode = onToggleSlowMode,
-            onToggleDimScreen = onToggleDimScreen,
-            onStartParty = onStartParty,
-            onStopParty = onStopParty,
-            onInterruptHost = onInterruptHost,
-            onAskOpenFloor = onAskOpenFloor,
-            onConfirmGuestFloor = onConfirmGuestFloor,
-            onFinishGuestFloor = onFinishGuestFloor,
-            onDeclineGuestFloor = onDeclineGuestFloor,
-            onCancelFloor = onCancelFloor,
-            onTriggerSfx = onTriggerSfx,
-            onToggleMusic = onToggleMusic,
-            onSetZoom = onSetZoom,
-            onFlipCamera = onFlipCamera,
-            onToggleAutoPhoto = onToggleAutoPhoto,
-            onCapturePhotoNow = onCapturePhotoNow,
-            onSendPhotoAlbum = onSendPhotoAlbum,
-            onToggleAutoVolume = onToggleAutoVolume,
-            onDistributeMissions = onDistributeMissions,
-            onRevealMissions = onRevealMissions,
-            onAddQuickReminder = onAddQuickReminder,
-            onAddNewYearChimes = onAddNewYearChimes,
-            onRemoveReminder = onRemoveReminder,
-            onAnnounceOscars = onAnnounceOscars,
-            onApproveMusic = onApproveMusic,
-            onRejectMusic = onRejectMusic,
-            onCycleDanceLimit = onCycleDanceLimit,
-            onToggleAutoVideo = onToggleAutoVideo,
-            onToastVideoSaved = onToastVideoSaved,
-            onStartChildPoem = onStartChildPoem,
-            onCycleCloudMusic = onCycleCloudMusic,
-            onCycleMusicTimeout = onCycleMusicTimeout
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 14.dp, end = 14.dp, top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StartOrStop(state, onToggleDimScreen, onStartParty, onStopParty)
+
+            if (hasCameraPermission) {
+                TripodCameraPreview(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp),
+                    snapshotIntervalMs = state.llmConfig.visionIntervalSeconds * 1000L,
+                    zoomRatio = state.cameraZoomRatio,
+                    useFrontCamera = state.useFrontCamera,
+                    shouldRecordVideo = state.isRecordingToastVideo,
+                    recordingGuestName = (state.floorState as? FloorState.GuestSpeaking)?.guestName ?: "Гость",
+                    onSetZoom = onSetZoom,
+                    onFlipCamera = onFlipCamera,
+                    onVisionMetrics = onVisionMetrics,
+                    onVisionSnapshot = onVisionSnapshot,
+                    onToastVideoSaved = onToastVideoSaved
+                )
+            } else {
+                Panel { Hint("Камера не разрешена, поэтому Тамада ориентируется по времени и на слух.") }
+            }
+
+            WhoHasTheFloor(state, onConfirmGuestFloor, onFinishGuestFloor, onDeclineGuestFloor, onCancelFloor)
+            state.extrasStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+
+            // Everything below the camera scrolls: on a small screen the controls used to push the feed out of sight.
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.pendingMusicRequests.isNotEmpty()) {
+                    item(key = "requests") { MusicRequests(state, onApproveMusic, onRejectMusic) }
+                }
+                item(key = "now") {
+                    HostNow(state, onTriggerAction, onAskOpenFloor, onInterruptHost, onToggleSlowMode)
+                }
+                item(key = "music") {
+                    Music(state, onToggleMusic, onStartDanceBreak, onTriggerSfx, onToggleAutoVolume, onOpenMusicSettings)
+                }
+                item(key = "photo") {
+                    Photos(state, onToggleAutoPhoto, onToggleAutoVideo, onCapturePhotoNow, onSendPhotoAlbum)
+                }
+                if (!state.plan.isSolo) {
+                    item(key = "surprises") {
+                        Surprises(state, onDistributeMissions, onRevealMissions, onAnnounceOscars, onStartChildPoem)
+                    }
+                }
+                item(key = "reminders") { Reminders(state, onAddNewYearChimes, onAddQuickReminder, onRemoveReminder) }
+                if (state.guests.isNotEmpty() && !state.plan.isSolo) {
+                    item(key = "moods") { Moods(state, onCycleGuestMood) }
+                }
+                state.hostRemoteAddress?.let { address ->
+                    item(key = "remote") { RemoteAccess(address, state.hostRemotePin, state.hostBluetoothActive) }
+                }
+                item(key = "senses") { Senses(state) }
+                if (state.feed.isNotEmpty()) {
+                    item(key = "feed") { Text("💬 Что говорил Тамада", style = MaterialTheme.typography.titleMedium) }
+                }
+                items(state.feed, key = { it.id }) { line ->
+                    Panel {
+                        Hint(line.source)
+                        Text(SpeechText.forScreen(line.text), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
         // Drawn over the panel, not instead of it: the camera keeps watching the table while the screen is dark.
         if (state.dimScreenForTripod) DimOverlay(state, onToggleDimScreen)
     }
@@ -170,516 +201,304 @@ private fun DimOverlay(state: TamadaUiState, onWake: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Тамада в эфире (режим экономии тепла)", color = Color(0xFF666666))
+            Text("Тамада ведёт вечер, экран погашен", color = Color(0xFF666666))
             Text(
                 "${state.elapsedMinutes} / ${state.plan.durationMinutes} мин • ${state.currentPhase.titleRu}",
                 color = Color(0xFF444444)
             )
-            Text("Коснитесь экрана, чтобы вернуть панель", color = Color(0xFF333333))
+            Text("Коснитесь, чтобы вернуть кнопки", color = Color(0xFF333333))
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LivePanel(
+private fun StartOrStop(state: TamadaUiState, onDim: () -> Unit, onStart: () -> Unit, onStop: () -> Unit) {
+    if (!state.isLive) {
+        Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("▶ Начать вечер") }
+        Hint("Поставьте телефон так, чтобы камера видела стол.")
+        return
+    }
+    var isStopping by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("🔴 В эфире, ${state.elapsedMinutes} мин", style = MaterialTheme.typography.titleMedium)
+            Hint(state.currentPhase.titleRu)
+        }
+        OutlinedButton(onClick = onDim) { Text("Погасить") }
+        Button(
+            onClick = { isStopping = true },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+        ) {
+            Text("Стоп")
+        }
+    }
+    if (isStopping) {
+        AlertDialog(
+            onDismissRequest = { isStopping = false },
+            title = { Text("Завершить вечер?") },
+            text = { Text("Тамада замолчит, музыка и пульт отключатся.") },
+            confirmButton = {
+                Button(onClick = {
+                    isStopping = false
+                    onStop()
+                }) { Text("Завершить") }
+            },
+            dismissButton = { TextButton(onClick = { isStopping = false }) { Text("Остаться") } }
+        )
+    }
+}
+
+@Composable
+private fun WhoHasTheFloor(
     state: TamadaUiState,
-    hasCameraPermission: Boolean,
-    onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
-    onVisionSnapshot: (String) -> Unit,
-    onTriggerAction: (PartyDirector.ActionType) -> Unit,
-    onCycleGuestMood: (String) -> Unit,
-    onToggleSlowMode: () -> Unit,
-    onToggleDimScreen: () -> Unit,
-    onStartParty: () -> Unit,
-    onStopParty: () -> Unit,
-    onInterruptHost: () -> Unit,
+    onConfirm: (String) -> Unit,
+    onFinish: () -> Unit,
+    onDecline: () -> Unit,
+    onCancel: () -> Unit
+) {
+    when (val floor = state.floorState) {
+        is FloorState.AskingOpenFloor -> Panel(if (floor.forChildPoem) "🎅 Кто из детей читает стих?" else "🎤 Кто берёт слово?") {
+            val present = state.guests.filter { it.isPresent }
+            val candidates = (if (floor.forChildPoem) present.filter { it.isChild } else present)
+                .map { it.name }.ifEmpty { listOf("Гость") }
+            Chips {
+                candidates.forEach { name -> AssistChip(onClick = { onConfirm(name) }, label = { Text(name) }) }
+                AssistChip(onClick = onCancel, label = { Text("✕ Никто") })
+            }
+        }
+        is FloorState.ConfirmingGuest -> Panel("Слово берёт ${floor.candidateName}?") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onConfirm(floor.candidateName) }) { Text("Да") }
+                OutlinedButton(onClick = onDecline) { Text("Нет") }
+            }
+        }
+        is FloorState.GuestSpeaking -> Panel("🎙 Говорит ${floor.guestName}") {
+            Hint("Тамада молчит и не перебивает.")
+            Button(onClick = onFinish, modifier = Modifier.fillMaxWidth()) { Text("Закончил 👏") }
+        }
+        is FloorState.Idle -> Unit
+    }
+}
+
+@Composable
+private fun MusicRequests(state: TamadaUiState, onApprove: (Int) -> Unit, onReject: (Int) -> Unit) {
+    Panel("🎵 Гости просят музыку") {
+        state.pendingMusicRequests.forEach { request ->
+            Text("${request.guestName}: «${request.requestLabel}»", style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onApprove(request.id) }) { Text("Включить") }
+                OutlinedButton(onClick = { onReject(request.id) }) { Text("Отказать") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostNow(
+    state: TamadaUiState,
+    onAction: (PartyDirector.ActionType) -> Unit,
     onAskOpenFloor: () -> Unit,
-    onConfirmGuestFloor: (String) -> Unit,
-    onFinishGuestFloor: () -> Unit,
-    onDeclineGuestFloor: () -> Unit,
-    onCancelFloor: () -> Unit,
-    onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
+    onInterrupt: () -> Unit,
+    onToggleSlowMode: () -> Unit
+) {
+    Section("🎤 Попросить Тамаду", initiallyOpen = true) {
+        Button(
+            onClick = onInterrupt,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("🤫 Замолчать")
+        }
+        Chips {
+            if (state.plan.isSolo) {
+                AssistChip(onClick = { onAction(PartyDirector.ActionType.SILENCE_BREAKER) }, label = { Text("💬 Поболтать") })
+                AssistChip(onClick = { onAction(PartyDirector.ActionType.TOAST) }, label = { Text("🥂 Чокнуться вдвоём") })
+            } else {
+                AssistChip(onClick = { onAction(PartyDirector.ActionType.TOAST) }, label = { Text("🥂 Сказать тост") })
+                AssistChip(onClick = onAskOpenFloor, label = { Text("🎤 Дать слово гостю") })
+                if (state.plan.scenario.hasGifts) {
+                    AssistChip(onClick = { onAction(PartyDirector.ActionType.GIFT_TIME) }, label = { Text("🎁 Вручить подарки") })
+                }
+                AssistChip(onClick = { onAction(PartyDirector.ActionType.GAME_ADULT) }, label = { Text("🎭 Загадать шараду") })
+                AssistChip(onClick = { onAction(PartyDirector.ActionType.GAME_KIDS) }, label = { Text("🎅 Занять детей") })
+            }
+            AssistChip(onClick = { onAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) }, label = { Text("💧 Сделать паузу") })
+        }
+        if (!state.plan.isSolo) {
+            ToggleRow("🐢 Вести спокойнее", "Реже предлагать тосты", state.plan.pacingMode == PacingMode.SLOWED) { onToggleSlowMode() }
+        }
+    }
+}
+
+@Composable
+private fun Music(
+    state: TamadaUiState,
     onToggleMusic: () -> Unit,
-    onSetZoom: (Float) -> Unit,
-    onFlipCamera: () -> Unit,
-    onToggleAutoPhoto: (Boolean) -> Unit,
-    onCapturePhotoNow: () -> Unit,
-    onSendPhotoAlbum: () -> Unit,
+    onDance: () -> Unit,
+    onSfx: (sfxId: String, query: String, label: String) -> Unit,
     onToggleAutoVolume: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Section("🎵 Музыка и звуки", if (state.isMusicPlaying) "Играет" else "Тихо", initiallyOpen = true) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onToggleMusic, modifier = Modifier.weight(1f)) {
+                Text(if (state.isMusicPlaying) "🔇 Выключить" else "🎵 Включить")
+            }
+            OutlinedButton(onClick = onDance, modifier = Modifier.weight(1f)) { Text("💃 Танцы") }
+        }
+        Chips {
+            listOf(
+                Triple("glass_clink", "clinking wine glasses cheers", "🥂 Звон бокалов"),
+                Triple("applause", "warm crowd applause", "👏 Аплодисменты"),
+                Triple("laughter", "friendly party laughter", "😂 Смех"),
+                Triple("drumroll", "short drumroll fanfare", "🥁 Барабанная дробь")
+            ).forEach { (id, query, label) ->
+                AssistChip(onClick = { onSfx(id, query, label.substringAfter(' ')) }, label = { Text(label) })
+            }
+        }
+        ToggleRow("Подстраивать громкость под шум", checked = state.autoVolumeEnabled, onCheckedChange = onToggleAutoVolume)
+        TextButton(onClick = onOpenSettings) { Text("⚙️ Откуда брать музыку") }
+    }
+}
+
+@Composable
+private fun Photos(
+    state: TamadaUiState,
+    onToggleAutoPhoto: (Boolean) -> Unit,
+    onToggleAutoVideo: (Boolean) -> Unit,
+    onCaptureNow: () -> Unit,
+    onSendAlbum: () -> Unit
+) {
+    Section("📷 Фото и видео", "Снимков: ${state.capturedPhotosCount}, видео: ${state.recordedToastVideosCount}") {
+        OutlinedButton(onClick = onCaptureNow, modifier = Modifier.fillMaxWidth()) { Text("📷 Снять сейчас") }
+        if (state.capturedPhotosCount > 0) {
+            OutlinedButton(onClick = onSendAlbum, modifier = Modifier.fillMaxWidth()) { Text("✈️ Отправить альбом гостям в Telegram") }
+        }
+        ToggleRow("Самому снимать удачные моменты", checked = state.autoPhotographerEnabled, onCheckedChange = onToggleAutoPhoto)
+        ToggleRow("Записывать тосты на видео", checked = state.autoRecordToastVideo, onCheckedChange = onToggleAutoVideo)
+    }
+}
+
+@Composable
+private fun Surprises(
+    state: TamadaUiState,
     onDistributeMissions: () -> Unit,
     onRevealMissions: () -> Unit,
-    onAddQuickReminder: (Int, String, ReminderTarget) -> Unit,
-    onAddNewYearChimes: () -> Unit,
-    onRemoveReminder: (String) -> Unit,
-    onAnnounceOscars: () -> Unit,
-    onApproveMusic: (Int) -> Unit,
-    onRejectMusic: (Int) -> Unit,
-    onCycleDanceLimit: () -> Unit,
-    onToggleAutoVideo: (Boolean) -> Unit,
-    onToastVideoSaved: (String) -> Unit,
-    onStartChildPoem: () -> Unit,
-    onCycleCloudMusic: () -> Unit,
-    onCycleMusicTimeout: () -> Unit
+    onOscars: () -> Unit,
+    onChildPoem: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Header + Timer
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    if (state.isLive) "🔴 В эфире • ${state.elapsedMinutes}/${state.plan.durationMinutes} мин" else "Остановлено",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(state.currentPhase.titleRu, style = MaterialTheme.typography.bodySmall)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (state.isLive) {
-                    OutlinedButton(onClick = onToggleDimScreen) { Text("Затемнить") }
-                    Button(
-                        onClick = onStopParty,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
-                    ) {
-                        Text("Стоп")
-                    }
-                } else {
-                    Button(onClick = onStartParty) {
-                        Text("▶ Старт эфира")
-                    }
-                }
-            }
+    val hasKids = state.plan.isForKids || state.guests.any { it.isChild && it.isPresent }
+    Section("🎁 Сюрпризы", if (hasKids) "Тайные миссии, стих Деду Морозу, «Оскары»" else "Тайные миссии и «Оскары» вечера") {
+        OutlinedButton(onClick = onDistributeMissions, modifier = Modifier.fillMaxWidth()) { Text("🕵️ Раздать тайные миссии") }
+        Hint("Каждый гость получит в Telegram своё задание на вечер.")
+        if (state.secretMissions.isNotEmpty()) {
+            OutlinedButton(onClick = onRevealMissions, modifier = Modifier.fillMaxWidth()) { Text("🎭 Раскрыть миссии") }
         }
+        if (hasKids) {
+            OutlinedButton(onClick = onChildPoem, modifier = Modifier.fillMaxWidth()) { Text("🎅 Стих Деду Морозу") }
+            Hint("Ребёнок читает, а взрослый рядом.")
+        }
+        OutlinedButton(onClick = onOscars, modifier = Modifier.fillMaxWidth()) { Text("🏆 Вручить «Оскары» вечера") }
+        Hint("Шуточные награды гостям, хороши под конец.")
+    }
+}
 
-        // CameraX tripod preview + optical zoom controls + selective toast video recorder
-        if (hasCameraPermission) {
-            val speakingName = (state.floorState as? FloorState.GuestSpeaking)?.guestName ?: "Гость"
-            TripodCameraPreview(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(170.dp),
-                snapshotIntervalMs = state.llmConfig.visionIntervalSeconds * 1000L,
-                zoomRatio = state.cameraZoomRatio,
-                useFrontCamera = state.useFrontCamera,
-                shouldRecordVideo = state.isRecordingToastVideo,
-                recordingGuestName = speakingName,
-                onSetZoom = onSetZoom,
-                onFlipCamera = onFlipCamera,
-                onVisionMetrics = onVisionMetrics,
-                onVisionSnapshot = onVisionSnapshot,
-                onToastVideoSaved = onToastVideoSaved
+@Composable
+private fun Reminders(
+    state: TamadaUiState,
+    onAddChimes: () -> Unit,
+    onAdd: (Int, String, ReminderTarget) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    val next = state.reminders.filter { !it.fired }.minByOrNull { it.dueAtMs }
+    Section("⏰ Напоминания", next?.let { "Ближайшее: ${it.formattedTime()}, ${it.title}" } ?: "Пока нет") {
+        Chips {
+            AssistChip(onClick = onAddChimes, label = { Text("🥂 Куранты в 23:55") })
+            AssistChip(
+                onClick = { onAdd(45, "Пора подавать горячее!", ReminderTarget.PRIVATE_MODERATOR) },
+                label = { Text("🍽 Горячее через 45 мин") }
             )
-        } else {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            AssistChip(
+                onClick = { onAdd(90, "Пора выносить торт!", ReminderTarget.PRIVATE_MODERATOR) },
+                label = { Text("🎂 Торт через 90 мин") }
+            )
+        }
+        Hint("О горячем и торте Тамада напишет модератору в Telegram, а куранты объявит всем.")
+        state.reminders.forEach { reminder ->
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Нет разрешения на камеру — Тамада работает только по таймеру и микрофону.",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall
+                    "${if (reminder.fired) "✅" else "⏰"} ${reminder.formattedTime()} ${reminder.title}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { onRemove(reminder.id) }) { Text("Убрать") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Moods(state: TamadaUiState, onCycle: (String) -> Unit) {
+    Section("👥 Как гости", "Уставших и отошедших Тамада не дёргает") {
+        Hint("Нажимайте на гостя, чтобы сменить настроение.")
+        Chips {
+            state.guests.filter { it.isPresent }.forEach { guest ->
+                AssistChip(
+                    onClick = { onCycle(guest.id) },
+                    label = {
+                        Text("${guest.name}: ${guest.mood.labelRu.lowercase()}" + if (guest.toastsCount > 0) ", тостов ${guest.toastsCount}" else "")
+                    }
                 )
             }
         }
+    }
+}
 
-        // Interactive open-floor banner when a guest is taking the word
-        when (val fl = state.floorState) {
-            is FloorState.AskingOpenFloor -> {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (fl.forChildPoem) "🎅 Кто из детей читает стих?" else "🎤 Ждём желающего взять слово / подарить подарок...", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val present = state.guests.filter { it.isPresent }
-                            val candidates = (if (fl.forChildPoem) present.filter { it.isChild } else present)
-                                .map { it.name }.ifEmpty { listOf("Гость") }
-                            candidates.forEach { name ->
-                                AssistChip(
-                                    onClick = { onConfirmGuestFloor(name) },
-                                    label = { Text("Слово: $name") }
-                                )
-                            }
-                            AssistChip(onClick = onCancelFloor, label = { Text("✕ Никто") })
-                        }
+@Composable
+private fun RemoteAccess(address: String, pin: String, isBluetoothReady: Boolean) {
+    val context = LocalContext.current
+    Section("📱 Пульт на втором телефоне", "PIN $pin") {
+        Hint("На втором телефоне откройте Тамаду и нажмите «Пульт».")
+        Text("Wi-Fi: $address\nPIN: $pin", style = MaterialTheme.typography.bodyMedium)
+        if (isBluetoothReady) {
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                }
-            }
-            is FloorState.ConfirmingGuest -> {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Слово берёт ${fl.candidateName}?", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = onDeclineGuestFloor) { Text("Нет") }
-                            Button(onClick = { onConfirmGuestFloor(fl.candidateName) }) { Text("Да") }
-                        }
-                    }
-                }
-            }
-            is FloorState.GuestSpeaking -> {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🎙 Говорит ${fl.guestName} (Тамада не перебивает)", style = MaterialTheme.typography.labelMedium)
-                        OutlinedButton(onClick = onFinishGuestFloor) {
-                            Text("Закончил 👏")
-                        }
-                    }
-                }
-            }
-            is FloorState.Idle -> Unit
-        }
-
-        // Everything below the camera scrolls: on a small screen the controls used to push the feed out of sight.
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                // Live Vision & Microphone telemetry card
-                val lv = state.localVision
-                val obs = state.observation
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "👁 Людей: ${lv.peopleCount} (лиц: ${lv.facesCount}) • 🍾 ${lv.bottlesCount} • 🥂 ${lv.glassesCount} • 📱 ${lv.phonesCount} • ${lv.delegateName} ${"%.0f".format(lv.totalMs)}мс",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (lv.detectedObjects.isNotEmpty()) {
-                            Text(
-                                "На столе: ${lv.objectsSummaryRu()}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Text(
-                            "🎤 ${obs.audioVibeLabel} (${"%.0f".format(obs.roomEnergyDb)} дБ) • Тишина: ${obs.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        state.hostRemoteAddress?.let { addr ->
-                            val btLabel = if (state.hostBluetoothActive) " • 🔵 Bluetooth готов" else ""
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "📡 Пульт: $addr • PIN ${state.hostRemotePin}$btLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                val ctx = LocalContext.current
-                                AssistChip(
-                                    onClick = {
-                                        val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        runCatching { ctx.startActivity(intent) }
-                                    },
-                                    label = { Text("🔵 Подключить пульт") }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                // Quick Host Controls (adapts cleanly for Solo Companion mode!)
-                val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
-                    state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AssistChip(
-                        onClick = { onTriggerAction(PartyDirector.ActionType.TOAST) },
-                        label = { Text(if (isSolo) "🥂 Чокнуться вдвоём" else "🥂 Тост") }
-                    )
-                    if (isSolo) {
-                        AssistChip(
-                            onClick = { onTriggerAction(PartyDirector.ActionType.SILENCE_BREAKER) },
-                            label = { Text("💬 Поболтать") }
-                        )
-                    } else {
-                        AssistChip(
-                            onClick = onAskOpenFloor,
-                            label = { Text("🎤 Кто хочет слово?") }
-                        )
-                        if (state.plan.scenario.hasGifts) {
-                            AssistChip(
-                                onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
-                                label = { Text("🎁 Подарки") }
-                            )
-                        }
-                        AssistChip(
-                            onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
-                            label = { Text("🎭 Шарада") }
-                        )
-                        AssistChip(
-                            onClick = { onTriggerAction(PartyDirector.ActionType.GAME_KIDS) },
-                            label = { Text("🎅 Детям") }
-                        )
-                    }
-                    AssistChip(
-                        onClick = { onTriggerAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) },
-                        label = { Text("💧 Пауза") }
-                    )
-                    AssistChip(
-                        onClick = onInterruptHost,
-                        label = { Text("🤫 Тихо!") }
-                    )
-                    if (!isSolo) {
-                        AssistChip(
-                            onClick = onToggleSlowMode,
-                            label = {
-                                Text(
-                                    if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-            item {
-                // Skaz Live Sound & Music Director bar
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    AssistChip(
-                        onClick = onToggleMusic,
-                        label = { Text(if (state.isMusicPlaying) "🔇 Стоп музыка" else "🎵 Музыка") }
-                    )
-                    AssistChip(
-                        onClick = { onTriggerSfx("glass_clink", "clinking wine glasses cheers", "Звон бокалов") },
-                        label = { Text("🥂 Чокнуться") }
-                    )
-                    AssistChip(
-                        onClick = { onTriggerSfx("applause", "warm crowd applause", "Аплодисменты") },
-                        label = { Text("👏 Хлопки") }
-                    )
-                    AssistChip(
-                        onClick = { onTriggerSfx("laughter", "friendly party laughter", "Смех") },
-                        label = { Text("😂 Смех") }
-                    )
-                    AssistChip(
-                        onClick = { onTriggerSfx("drumroll", "short drumroll fanfare", "Барабанная дробь") },
-                        label = { Text("🥁 Дробь") }
-                    )
-                }
-            }
-            if (state.guests.isNotEmpty()) {
-                item {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        state.guests.forEach { guest ->
-                            AssistChip(
-                                onClick = { onCycleGuestMood(guest.id) },
-                                label = { Text("${guest.name}: ${guest.toastsCount}т (${guest.mood.labelRu})") }
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("✨ Фишки вечера: фото, миссии, таймеры, Оскары", style = MaterialTheme.typography.titleSmall)
-                        state.extrasStatus?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = state.autoPhotographerEnabled,
-                                onClick = { onToggleAutoPhoto(!state.autoPhotographerEnabled) },
-                                label = { Text("📸 Авто-фото (${state.capturedPhotosCount})") }
-                            )
-                            FilterChip(
-                                selected = state.autoRecordToastVideo,
-                                onClick = { onToggleAutoVideo(!state.autoRecordToastVideo) },
-                                label = { Text("🎥 Видео тостов (${state.recordedToastVideosCount})") }
-                            )
-                            val hasKids = state.plan.mode == ru.tamada.app.domain.PartyMode.KIDS ||
-                                state.guests.any { it.isChild && it.isPresent }
-                            if (hasKids) {
-                                AssistChip(
-                                    onClick = onStartChildPoem,
-                                    label = { Text("🎅 Стих Деду Морозу (под присмотром)") }
-                                )
-                            }
-                            AssistChip(
-                                onClick = onCapturePhotoNow,
-                                label = { Text("📷 Снять кадр") }
-                            )
-                            if (state.capturedPhotosCount > 0) {
-                                AssistChip(
-                                    onClick = onSendPhotoAlbum,
-                                    label = { Text("📤 Альбом в TG") }
-                                )
-                            }
-                            FilterChip(
-                                selected = state.autoVolumeEnabled,
-                                onClick = { onToggleAutoVolume(!state.autoVolumeEnabled) },
-                                label = { Text("🔊 Авто-громкость") }
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            AssistChip(
-                                onClick = onDistributeMissions,
-                                label = { Text("🕵️ Раздать миссии") }
-                            )
-                            if (state.secretMissions.isNotEmpty()) {
-                                AssistChip(
-                                    onClick = onRevealMissions,
-                                    label = { Text("🎭 Раскрыть миссии") }
-                                )
-                            }
-                            AssistChip(
-                                onClick = onAnnounceOscars,
-                                label = { Text("🏆 Оскары вечера") }
-                            )
-                            AssistChip(
-                                onClick = onCycleDanceLimit,
-                                label = {
-                                    Text(
-                                        if (state.danceLimitMinutes > 0) "⏱ Танцы: ${state.danceLimitMinutes}м"
-                                        else "⏱ Танцы: без лимита"
-                                    )
-                                }
-                            )
-                            AssistChip(
-                                onClick = onCycleCloudMusic,
-                                label = { Text(state.cloudMusicService.labelRu) }
-                            )
-                            AssistChip(
-                                onClick = onCycleMusicTimeout,
-                                label = { Text(state.musicTimeoutPolicy.labelRu) }
-                            )
-                        }
-                        if (state.pendingMusicRequests.isNotEmpty()) {
-                            Text(
-                                "🎵 Заявки на музыку (на согласовании модератора):",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            state.pendingMusicRequests.forEach { req ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "#${req.id} ${req.guestName}: «${req.requestLabel}»",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        AssistChip(
-                                            onClick = { onApproveMusic(req.id) },
-                                            label = { Text("✅") }
-                                        )
-                                        AssistChip(
-                                            onClick = { onRejectMusic(req.id) },
-                                            label = { Text("❌") }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            AssistChip(
-                                onClick = onAddNewYearChimes,
-                                label = { Text("🥂 Куранты 23:55") }
-                            )
-                            AssistChip(
-                                onClick = { onAddQuickReminder(45, "Пора подавать горячее!", ReminderTarget.PRIVATE_MODERATOR) },
-                                label = { Text("🍽 Горячее +45м (TG)") }
-                            )
-                            AssistChip(
-                                onClick = { onAddQuickReminder(90, "Пора выносить торт!", ReminderTarget.PRIVATE_MODERATOR) },
-                                label = { Text("🎂 Торт +90м (TG)") }
-                            )
-                        }
-                        if (state.reminders.isNotEmpty()) {
-                            state.reminders.forEach { r ->
-                                val status = if (r.fired) "✅" else "⏰"
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "$status ${r.formattedTime()} — ${r.title}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AssistChip(
-                                        onClick = { onRemoveReminder(r.id) },
-                                        label = { Text("✕") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                Text("Лента Тамады (Skaz + Рая)", style = MaterialTheme.typography.titleSmall)
-            }
-            items(state.feed, key = { it.id }) { item ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val sfxBadge = item.preSfxId?.let { "[sfx:$it] " } ?: ""
-                        Text(
-                            "$sfxBadge[voice:${item.voiceId}] • ${item.source}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(SpeechText.forScreen(item.text), style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+                    runCatching { context.startActivity(intent) }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Подключить по Bluetooth")
             }
         }
+    }
+}
+
+/** Numbers for whoever wants to know why Tamada does what it does. */
+@Composable
+private fun Senses(state: TamadaUiState) {
+    val seen = state.localVision
+    val heard = state.observation
+    Section("👁 Что видит и слышит Тамада", "Людей: ${seen.peopleCount} • ${heard.audioVibeLabel}") {
+        Text(
+            "Лиц: ${seen.facesCount}, бутылок: ${seen.bottlesCount}, бокалов: ${seen.glassesCount}, телефонов: ${seen.phonesCount}",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (seen.detectedObjects.isNotEmpty()) {
+            Text("На столе: ${seen.objectsSummaryRu()}", style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(
+            "Громкость: ${"%.0f".format(heard.roomEnergyDb)} дБ, тишина ${heard.silenceSeconds} с",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Hint("Кадр разобран за ${"%.0f".format(seen.totalMs)} мс (${seen.delegateName})")
     }
 }
 
@@ -714,7 +533,10 @@ private fun TripodCameraPreview(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
-    val previewView = remember { PreviewView(context) }
+    // A texture, unlike a separate surface, stays inside the frame: the picture is larger than the preview.
+    val previewView = remember {
+        PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
+    }
 
     DisposableEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
@@ -788,7 +610,7 @@ private fun TripodCameraPreview(
         }
     }
 
-    Box(modifier = modifier) {
+    Box(modifier = modifier.clip(RoundedCornerShape(12.dp))) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { previewView }
@@ -814,18 +636,23 @@ private fun TripodCameraPreview(
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // Opaque: on a bright picture bare letters cannot be read.
+            val colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
             AssistChip(
                 onClick = onFlipCamera,
-                label = { Text(if (useFrontCamera) "🔄 Фронт" else "🔄 Тыл") }
+                label = { Text(if (useFrontCamera) "🔄 Передняя" else "🔄 Задняя") },
+                colors = colors
             )
             listOf(1f, 2f, 3f).forEach { targetZoom ->
                 AssistChip(
                     onClick = { onSetZoom(targetZoom) },
                     label = {
                         Text(
-                            if (zoomRatio == targetZoom) "[${targetZoom.toInt()}x]" else "${targetZoom.toInt()}x"
+                            "${targetZoom.toInt()}x",
+                            color = if (zoomRatio == targetZoom) MaterialTheme.colorScheme.primary else Color.Unspecified
                         )
-                    }
+                    },
+                    colors = colors
                 )
             }
         }

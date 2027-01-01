@@ -10,7 +10,6 @@ import org.junit.Test
 class PartyDirectorTest {
     private val director = PartyDirector()
     private fun toastPlan(pacing: PacingMode = PacingMode.NORMAL) = PartyPlan(
-        mode = PartyMode.ADULT,
         pacingMode = pacing,
         scenario = ScenarioSettings(enableToasts = true, toastIntervalMinutes = 10, randomToastInterval = false)
     )
@@ -42,7 +41,6 @@ class PartyDirectorTest {
     @Test
     fun childrenAtTheTableSwitchOffAdultContent() {
         val plan = PartyPlan(
-            mode = PartyMode.FAMILY,
             scenario = ScenarioSettings(isAdult18Plus = true, allowSpicyJokes = true, allowProfanity = true)
         )
         val withChild = listOf(Guest(name = "Анна"), Guest(name = "Миша", isChild = true))
@@ -58,7 +56,7 @@ class PartyDirectorTest {
     fun absentChildDoesNotTriggerKidsGame() {
         val guests = listOf(Guest(name = "Анна"), Guest(name = "Миша", isChild = true, isPresent = false))
         val d = director.evaluateAutomaticTrigger(
-            PartyPlan(mode = PartyMode.FAMILY, durationMinutes = 100),
+            PartyPlan(durationMinutes = 100),
             guests, TableObservation(silenceSeconds = 30), 60, 60, 0
         )
         assertNotNull(d)

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,12 +56,12 @@ fun EventsHomeScreen(
     if (showCreateDialog) {
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Новое мероприятие") },
+            title = { Text("Новый праздник") },
             text = {
                 OutlinedTextField(
                     value = newEventTitle,
                     onValueChange = { newEventTitle = it },
-                    label = { Text("Название (напр. Новый год 2027)") },
+                    label = { Text("Название") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -76,7 +75,7 @@ fun EventsHomeScreen(
                         onCreateNewEvent(title)
                     }
                 ) {
-                    Text("Создать и открыть")
+                    Text("Создать")
                 }
             },
             dismissButton = {
@@ -93,39 +92,14 @@ fun EventsHomeScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("🎉 Мои мероприятия", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Выберите готовую карточку праздника или создайте новую — внутри хранятся сценарий, стол, гости, фото/голос и игры.",
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { showCreateDialog = true },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.padding(3.dp))
-                Text("Добавить мероприятие")
-            }
-            OutlinedButton(onClick = onImportEventClick) {
-                Text("📥 Импорт")
-            }
+        Button(onClick = { showCreateDialog = true }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.padding(3.dp))
+            Text("Новый праздник")
         }
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = onStartSoloMode,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("🌙 Вечер одному")
-            }
-            OutlinedButton(
-                onClick = onOpenRemoteMode,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("📱 Пульт (2-й тел.)")
-            }
+            OutlinedButton(onClick = onStartSoloMode, modifier = Modifier.weight(1f)) { Text("🌙 Вечер одному") }
+            OutlinedButton(onClick = onOpenRemoteMode, modifier = Modifier.weight(1f)) { Text("📱 Пульт") }
         }
 
         state.eventStatusMessage?.let {
@@ -138,14 +112,15 @@ fun EventsHomeScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Text(
-                    "Пока нет ни одного мероприятия. Нажмите «Добавить мероприятие», чтобы создать первую карточку!",
+                    "Праздников пока нет. Нажмите «Новый праздник», и Тамада спросит, кто соберётся.",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
         } else {
+            Text("Мои праздники", style = MaterialTheme.typography.titleMedium)
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(state.savedEvents, key = { it.id }) { event ->
@@ -178,12 +153,12 @@ fun EventsHomeScreen(
                                 }
                                 Row {
                                     IconButton(onClick = { onExportEvent(event) }) {
-                                        Icon(Icons.Default.Share, contentDescription = "Экспорт JSON")
+                                        Icon(Icons.Default.Share, contentDescription = "Сохранить праздник в файл")
                                     }
                                     if (state.savedEvents.size > 1) {
                                         DeleteButton(
                                             question = "Удалить «${event.title}»?",
-                                            explanation = "План, список гостей и снимки этого мероприятия будет не вернуть. Образцы голоса и лица сотрутся у тех, кого нет в других мероприятиях; имена останутся в справочнике. Копии снимков в Галерее удаляются там же, в Галерее.",
+                                            explanation = "План, список гостей и снимки этого праздника будет не вернуть. Образцы голоса и лица сотрутся у тех, кого нет в других праздниках; имена останутся в справочнике. Копии снимков в Галерее удаляются там же, в Галерее.",
                                             onConfirmed = { onDeleteEvent(event.id) }
                                         )
                                     }
@@ -191,12 +166,15 @@ fun EventsHomeScreen(
                             }
 
                             Text(
-                                "👥 Гостей: $presentCount/${event.guests.size} • Тосты: ${event.plan.scenario.toastSummaryRu()}" +
-                                    if (event.plan.scenario.isAdult18Plus) " • 18+" else "",
+                                listOfNotNull(
+                                    "Гостей: $presentCount".takeIf { !event.plan.isSolo },
+                                    event.plan.scenario.languages.joinToString(", ") { it.label },
+                                    "18+".takeIf { event.plan.scenario.isAdult18Plus }
+                                ).joinToString(" • "),
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(
-                                "Обновлено: $updatedStr",
+                                "Изменён $updatedStr",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                             )
@@ -205,6 +183,6 @@ fun EventsHomeScreen(
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
+        TextButton(onClick = onImportEventClick) { Text("📥 Открыть праздник из файла") }
     }
 }

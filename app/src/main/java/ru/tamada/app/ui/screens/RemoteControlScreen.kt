@@ -48,7 +48,7 @@ import ru.tamada.app.remote.TamadaRemoteClient
 
 private enum class RemoteTransport(val titleRu: String) {
     BLUETOOTH("🔵 Bluetooth (рядом)"),
-    WIFI_IP("📶 Wi-Fi / Hotspot / IP")
+    WIFI_IP("📶 Wi-Fi")
 }
 
 /**
@@ -73,8 +73,10 @@ fun RemoteControlScreen() {
     var pairedDevices by remember { mutableStateOf<List<PairedBtDevice>>(emptyList()) }
     var btConnectedName by remember { mutableStateOf<String?>(null) }
     var connectedStatus by remember { mutableStateOf<RemoteHostStatus?>(null) }
-    var feedback by remember { mutableStateOf("Нажмите «Автопоиск Хоста по Bluetooth» или выберите Wi-Fi/IP.") }
+    var feedback by remember { mutableStateOf("Ещё не подключено") }
     var customGuestName by remember { mutableStateOf("") }
+    // Stays true through a lost connection: the buttons must not jump away under the finger.
+    var wasConnected by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         pairedDevices = btClient.listPairedDevices()
@@ -90,13 +92,17 @@ fun RemoteControlScreen() {
                 if (hostAddress.isBlank() && addressDraft.isBlank()) {
                     addressDraft = foundAddr
                     hostAddress = foundAddr
-                    feedback = "🟢 Найден Хост в Wi-Fi: $foundAddr. Введите PIN с его экрана."
+                    feedback = "🟢 Найден главный телефон: $foundAddr. Введите PIN с его экрана."
                 }
             }
         } else {
             wifiClient.stopDiscovery()
             pairedDevices = btClient.listPairedDevices()
         }
+    }
+
+    LaunchedEffect(connectedStatus) {
+        if (connectedStatus != null) wasConnected = true
     }
 
     // Periodic status refresh while connected
@@ -124,7 +130,7 @@ fun RemoteControlScreen() {
                 // A dropped Bluetooth socket is gone for good; over Wi-Fi one lost request means nothing.
                 if (isBluetooth || failures >= 2) {
                     connectedStatus = null
-                    feedback = "🔴 Связь с Хостом потеряна: ${it.message}"
+                    feedback = "🔴 Связь с главным телефоном потеряна: ${it.message}"
                 }
                 if (isBluetooth) btConnectedName = null
             }
@@ -136,16 +142,16 @@ fun RemoteControlScreen() {
         scope.launch {
             val res = if (transport == RemoteTransport.BLUETOOTH) {
                 if (btConnectedName == null) {
-                    Result.failure(IllegalStateException("Сначала подключитесь к Хосту по Bluetooth"))
+                    Result.failure(IllegalStateException("Сначала подключитесь к главному телефону"))
                 } else {
                     btClient.sendCommand(action, guestName, value)
                 }
             } else {
                 if (hostAddress.isBlank() && addressDraft.isNotBlank()) hostAddress = addressDraft.trim()
                 if (hostAddress.isBlank()) {
-                    Result.failure(IllegalStateException("Укажите IP Хоста"))
+                    Result.failure(IllegalStateException("Укажите адрес главного телефона"))
                 } else if (pin.length != 4) {
-                    Result.failure(IllegalStateException("Введите PIN с экрана Хоста"))
+                    Result.failure(IllegalStateException("Введите PIN с экрана главного телефона"))
                 } else {
                     wifiClient.sendCommand(hostAddress, pin, action, guestName, value)
                 }
@@ -164,7 +170,7 @@ fun RemoteControlScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("📱 Пульт ведущего", style = MaterialTheme.typography.headlineMedium)
+        Hint("Этот телефон станет пультом, а ведёт вечер главный: тот, что стоит на столе и где нажато «Начать вечер».")
 
         // Transport switcher: Bluetooth (default for same room!) vs Wi-Fi/Hotspot/IP
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,7 +194,7 @@ fun RemoteControlScreen() {
                         if (btConnectedName != null) {
                             "🟢 Подключено по Bluetooth: $btConnectedName"
                         } else {
-                            "Работает без Wi-Fi в одной комнате. Сопрягите 2 телефона 1 раз, запустите «Эфир» на Хосте и нажмите Автопоиск."
+                            "Телефоны должны быть сопряжены: это делается один раз в настройках Bluetooth."
                         },
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -196,11 +202,11 @@ fun RemoteControlScreen() {
                         Button(
                             onClick = {
                                 scope.launch {
-                                    feedback = "🔵 Ищем Хост Тамады по Bluetooth..."
+                                    feedback = "🔵 Ищем главный телефон…"
                                     val res = btClient.autoFindAndConnect()
                                     res.onSuccess { name ->
                                         btConnectedName = name
-                                        feedback = "🟢 Подключено к Хосту: $name"
+                                        feedback = "🟢 Подключено: $name"
                                         btClient.fetchStatus().onSuccess { connectedStatus = it }
                                     }.onFailure { err ->
                                         btConnectedName = null
@@ -209,7 +215,7 @@ fun RemoteControlScreen() {
                                 }
                             }
                         ) {
-                            Text("🔍 Автопоиск Хоста")
+                            Text("🔍 Найти и подключить")
                         }
                         OutlinedButton(
                             onClick = {
@@ -218,12 +224,12 @@ fun RemoteControlScreen() {
                                 )
                             }
                         ) {
-                            Text("⚙️ Bluetooth")
+                            Text("Bluetooth")
                         }
                     }
 
                     if (pairedDevices.isNotEmpty()) {
-                        Text("Сопряжённые устройства:", style = MaterialTheme.typography.labelMedium)
+                        Text("Или выберите телефон", style = MaterialTheme.typography.labelMedium)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -253,14 +259,14 @@ fun RemoteControlScreen() {
                     OutlinedTextField(
                         value = addressDraft,
                         onValueChange = { addressDraft = it },
-                        label = { Text("IP:порт Хоста (напр. 192.168.1.42:8765)") },
+                        label = { Text("Адрес с экрана главного телефона") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = pin,
                         onValueChange = { typed -> pin = typed.filter { it in '0'..'9' }.take(4) },
-                        label = { Text("PIN с экрана Хоста (вкладка «Эфир»)") },
+                        label = { Text("PIN: вкладка «Эфир», раздел «Пульт»") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth()
@@ -288,21 +294,23 @@ fun RemoteControlScreen() {
                         }
                         OutlinedButton(
                             onClick = {
-                                feedback = "Ищем Хост по mDNS..."
+                                feedback = "Ищем главный телефон…"
                                 wifiClient.startDiscovery { addr ->
                                     addressDraft = addr
                                     hostAddress = addr
-                                    feedback = "🟢 Найден Хост: $addr. Введите PIN с его экрана."
+                                    feedback = "🟢 Найден главный телефон: $addr. Введите PIN с его экрана."
                                 }
                             }
                         ) {
-                            Text("🔍 Автопоиск")
+                            Text("🔍 Найти")
                         }
                     }
                 }
                 Text(feedback, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
         }
+
+        if (!wasConnected) return@Column
 
         // Live Host status
         connectedStatus?.let { st ->
@@ -312,17 +320,25 @@ fun RemoteControlScreen() {
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "${if (st.isLive) "🔴 В эфире" else "⏸ На паузе"} • ${st.eventTitle} (${st.elapsedMinutes} мин)",
+                        "${if (st.isLive) "🔴 В эфире" else "Ещё не начали"} • ${st.eventTitle} (${st.elapsedMinutes} мин)",
                         style = MaterialTheme.typography.titleSmall
                     )
                     if (st.phaseTitle.isNotBlank()) {
                         Text("Фаза: ${st.phaseTitle}", style = MaterialTheme.typography.bodySmall)
                     }
                     if (st.cameraSummary.isNotBlank()) {
-                        Text("Камера Хоста: ${st.cameraSummary}", style = MaterialTheme.typography.bodySmall)
+                        Text("Камера: ${st.cameraSummary}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
+        }
+
+        Button(
+            onClick = { send("silence") },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("🤫 Замолчать")
         }
 
         // Discreet Guest Toast Trigger ("Виктор хочет сказать тост!")
@@ -331,9 +347,9 @@ fun RemoteControlScreen() {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("🥂 Незаметно передать слово гостю", style = MaterialTheme.typography.titleSmall)
+                Text("🥂 Дать слово гостю", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Нажмите на гостя — Хост сразу объявит: «Друзья, Виктор хочет сказать тост! Передаю слово!» и замолчит.",
+                    "Тамада объявит, что гость хочет сказать тост, и замолчит.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 val guests = connectedStatus?.guests.orEmpty()
@@ -345,7 +361,7 @@ fun RemoteControlScreen() {
                         guests.forEach { name ->
                             AssistChip(
                                 onClick = { send("guest_toast", guestName = name) },
-                                label = { Text("🥂 $name — тост!") }
+                                label = { Text("🥂 $name") }
                             )
                         }
                     }
@@ -354,7 +370,7 @@ fun RemoteControlScreen() {
                     OutlinedTextField(
                         value = customGuestName,
                         onValueChange = { customGuestName = it },
-                        label = { Text("Имя гостя вручную") },
+                        label = { Text("Другое имя") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -366,48 +382,40 @@ fun RemoteControlScreen() {
                             }
                         }
                     ) {
-                        Text("Слово!")
+                        Text("Дать слово")
                     }
                 }
             }
         }
 
         // Quick Director Commands
-        Text("🎬 Команды ведущему на Хосте", style = MaterialTheme.typography.titleSmall)
+        Text("🎤 Попросить Тамаду", style = MaterialTheme.typography.titleSmall)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AssistChip(onClick = { send("toast") }, label = { Text("🥂 Тост") })
-            AssistChip(onClick = { send("open_floor") }, label = { Text("🎤 Кто хочет слово?") })
-            AssistChip(onClick = { send("gifts") }, label = { Text("🎁 Подарки") })
-            AssistChip(onClick = { send("game_adult") }, label = { Text("🎭 Шарада") })
-            AssistChip(onClick = { send("game_kids") }, label = { Text("🎅 Детям") })
+            AssistChip(onClick = { send("toast") }, label = { Text("🥂 Сказать тост") })
+            AssistChip(onClick = { send("open_floor") }, label = { Text("🎤 Кто возьмёт слово?") })
+            AssistChip(onClick = { send("gifts") }, label = { Text("🎁 Вручить подарки") })
+            AssistChip(onClick = { send("game_adult") }, label = { Text("🎭 Загадать шараду") })
+            AssistChip(onClick = { send("game_kids") }, label = { Text("🎅 Занять детей") })
             AssistChip(onClick = { send("dance") }, label = { Text("💃 Танцы") })
             AssistChip(onClick = { send("music_toggle") }, label = { Text("🎵 Музыка") })
-            AssistChip(onClick = { send("sfx", value = "glass_clink") }, label = { Text("🥂 Чокнуться") })
-            AssistChip(onClick = { send("sfx", value = "applause") }, label = { Text("👏 Хлопки") })
+            AssistChip(onClick = { send("sfx", value = "glass_clink") }, label = { Text("🥂 Звон бокалов") })
+            AssistChip(onClick = { send("sfx", value = "applause") }, label = { Text("👏 Аплодисменты") })
             AssistChip(onClick = { send("sfx", value = "laughter") }, label = { Text("😂 Смех") })
         }
 
         // Remote Camera Zoom & Flip
-        Text("📷 Камера и фокус на Хосте", style = MaterialTheme.typography.titleSmall)
+        Text("📷 Камера", style = MaterialTheme.typography.titleSmall)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AssistChip(onClick = { send("zoom", value = "1.0") }, label = { Text("🔍 1x (общий)") })
-            AssistChip(onClick = { send("zoom", value = "2.0") }, label = { Text("🔍 2x (ближе)") })
-            AssistChip(onClick = { send("zoom", value = "3.0") }, label = { Text("🔍 3x (крупно)") })
-            AssistChip(onClick = { send("flip_camera") }, label = { Text("🔄 Фронт / Тыл") })
-        }
-
-        Button(
-            onClick = { send("silence") },
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("🤫 Тихо! (мгновенно остановить речь Тамады)")
+            AssistChip(onClick = { send("zoom", value = "1.0") }, label = { Text("1x") })
+            AssistChip(onClick = { send("zoom", value = "2.0") }, label = { Text("2x") })
+            AssistChip(onClick = { send("zoom", value = "3.0") }, label = { Text("3x") })
+            AssistChip(onClick = { send("flip_camera") }, label = { Text("🔄 Другая камера") })
         }
 
         Spacer(Modifier.height(16.dp))

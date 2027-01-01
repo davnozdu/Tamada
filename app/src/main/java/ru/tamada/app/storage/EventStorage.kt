@@ -12,7 +12,6 @@ import ru.tamada.app.domain.GuestTemperament
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyAtmosphere
 import ru.tamada.app.domain.PartyLanguage
-import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOccasion
 import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.ScenarioSettings
@@ -220,7 +219,6 @@ class EventStorage(private val context: Context) {
 
     private fun planToJson(p: PartyPlan): JSONObject = JSONObject().apply {
         put("title", p.title)
-        put("mode", p.mode.name)
         put("durationMinutes", p.durationMinutes)
         put("tableMenuText", p.tableMenuText)
         put("pacingMode", p.pacingMode.name)
@@ -282,9 +280,15 @@ class EventStorage(private val context: Context) {
         }
 
         val sObj = obj.optJSONObject("scenario")
+        // Until 0.30 the format of the evening was a question of its own, and these two answers changed it.
+        val occasionByFormat = when (obj.optString("mode")) {
+            "SOLO_COMPANION" -> PartyOccasion.SOLO_EVENING
+            "KIDS" -> PartyOccasion.KIDS_PARTY
+            else -> null
+        }
         val scenario = if (sObj != null) {
             ScenarioSettings(
-                occasion = enumOrDefault(sObj.optString("occasion"), PartyOccasion.OLD_FRIENDS),
+                occasion = occasionByFormat ?: enumOrDefault(sObj.optString("occasion"), PartyOccasion.OLD_FRIENDS),
                 atmosphere = enumOrDefault(sObj.optString("atmosphere"), PartyAtmosphere.JOYFUL),
                 enableToasts = sObj.optBoolean("enableToasts", false),
                 toastIntervalMinutes = sObj.optInt("toastIntervalMinutes", 20).coerceIn(5, 60),
@@ -312,12 +316,11 @@ class EventStorage(private val context: Context) {
                 scenarioScript = sObj.optString("scenarioScript", "")
             )
         } else {
-            ScenarioSettings()
+            ScenarioSettings(occasion = occasionByFormat ?: PartyOccasion.OLD_FRIENDS)
         }
 
         return PartyPlan(
             title = obj.optString("title", "Новогодний вечер"),
-            mode = enumOrDefault(obj.optString("mode"), PartyMode.FAMILY),
             durationMinutes = obj.optInt("durationMinutes", 180).coerceIn(60, 480),
             drinks = drinks,
             tableMenuText = obj.optString("tableMenuText", ""),

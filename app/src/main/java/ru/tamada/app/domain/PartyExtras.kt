@@ -69,9 +69,9 @@ enum class MusicRequestStyle(
 }
 
 enum class MusicApprovalTimeoutPolicy(val labelRu: String) {
-    WAIT_MODERATOR("⏳ Ждать диджея"),
-    AI_CENSOR_APPROVE_60S("🤖 ИИ-цензор 60с"),
-    AUTO_REJECT_60S("❌ Авто-отказ 60с")
+    WAIT_MODERATOR("⏳ Ждать ответа"),
+    AI_CENSOR_APPROVE_60S("🤖 Через минуту решает ИИ"),
+    AUTO_REJECT_60S("❌ Через минуту отказать")
 }
 
 data class PendingMusicRequest(

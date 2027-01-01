@@ -2,20 +2,13 @@ package ru.tamada.app.domain
 
 import java.util.UUID
 
-enum class PartyMode(val titleRu: String) {
-    FAMILY("Семейный (взрослые + дети)"),
-    ADULT("Взрослая компания"),
-    KIDS("Детский праздник"),
-    SOLO_COMPANION("Один дома / в поездке (собеседник)")
-}
-
 enum class PartyOccasion(val titleRu: String) {
     FAMILY_COZY("Спокойный семейный вечер"),
     OLD_FRIENDS("Встреча старых друзей"),
     NEW_GUESTS("Новые / малознакомые гости"),
     BACHELOR_WILD("Холостяцкая / шумная вечеринка"),
     KIDS_PARTY("Детский праздник"),
-    SOLO_EVENING("Уютный вечер наедине (день рождения / поездка)")
+    SOLO_EVENING("Вечер наедине с Тамадой")
 }
 
 enum class PartyAtmosphere(val titleRu: String) {
@@ -139,7 +132,6 @@ data class DrinkInventoryItem(
 
 data class PartyPlan(
     val title: String = "Новогодний вечер",
-    val mode: PartyMode = PartyMode.FAMILY,
     val durationMinutes: Int = 180,
     val drinks: List<DrinkInventoryItem> = listOf(
         DrinkInventoryItem(name = "Вино", totalBottles = 5, servingsPerBottle = 5),
@@ -149,7 +141,10 @@ data class PartyPlan(
     val tableMenuText: String = "",
     val pacingMode: PacingMode = PacingMode.NORMAL,
     val scenario: ScenarioSettings = ScenarioSettings()
-)
+) {
+    val isSolo: Boolean get() = scenario.occasion == PartyOccasion.SOLO_EVENING
+    val isForKids: Boolean get() = scenario.occasion == PartyOccasion.KIDS_PARTY
+}
 
 data class Guest(
     val id: String = UUID.randomUUID().toString(),

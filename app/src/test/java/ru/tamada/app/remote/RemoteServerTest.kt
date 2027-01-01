@@ -15,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
@@ -26,7 +27,8 @@ class RemoteServerTest {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> uncaught.set(e) }
     )
-    private val port = ServerSocket(0).use { it.localPort }
+    // Picked on loopback: macOS lets a wildcard socket share a port with another program on 127.0.0.1, which then answers.
+    private val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
     private val server = TamadaRemoteServer(object : ContextWrapper(null) {}, port)
     private val received = AtomicReference<JSONObject?>(null)
 

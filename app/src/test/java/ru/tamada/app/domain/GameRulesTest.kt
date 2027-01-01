@@ -11,6 +11,20 @@ class GameRulesTest {
     private val trivia = GameCard("t", GameCategory.SOLO_TRIVIA, "Столица Австралии?", "Канберра")
 
     @Test
+    fun everyGameStandsOnExactlyOneShelf() {
+        assertEquals(GameCategory.entries.sorted(), GameShelf.entries.flatMap { it.games.toList() }.sorted())
+        assertEquals(GameShelf.entries.toSet(), GameShelf.stocked(isSolo = false, allow18Plus = false).keys)
+        assertFalse(GameShelf.stocked(isSolo = false, allow18Plus = false).values.flatten().contains(GameCategory.DRINKING_GAMES))
+    }
+
+    @Test
+    fun aloneThereIsNoEmptyShelf() {
+        val alone = GameShelf.stocked(isSolo = true, allow18Plus = false)
+        assertTrue(alone.values.all { it.isNotEmpty() })
+        assertEquals(GameCategory.entries.filter { it.soloFriendly }.toSet(), alone.values.flatten().toSet())
+    }
+
+    @Test
     fun yesNoQuestionKeepsTheRiddleGoing() {
         val judged = GameJudge.parse("[QUESTION] Да! Спрашивайте дальше.", danetka)
         assertNull(judged.verdict)

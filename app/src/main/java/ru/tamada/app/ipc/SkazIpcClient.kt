@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 enum class IpcConnectionState(val labelRu: String) {
     CONNECTED("Подключено по IPC"),
     CONNECTING("Подключение..."),
-    FALLBACK("Локальный фоллбэк (сервис не найден)")
+    FALLBACK("приложение не найдено")
 }
 
 /**

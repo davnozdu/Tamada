@@ -187,7 +187,7 @@ class TamadaBluetoothClient(private val context: Context) {
             val res = connectToDeviceInternal(adapter, dev)
             if (res.isSuccess) return@withContext res
         }
-        Result.failure(IllegalStateException("Хост Тамады не найден среди сопряжённых устройств (запустите «Эфир» на Хосте)"))
+        Result.failure(IllegalStateException("главный телефон не найден среди сопряжённых: начните на нём вечер"))
     }
 
     @SuppressLint("MissingPermission")
@@ -260,7 +260,7 @@ class TamadaBluetoothClient(private val context: Context) {
         return runCatching {
             w.write(json.toString() + "\n")
             w.flush()
-            r.readLine() ?: error("Хост закрыл Bluetooth-соединение")
+            r.readLine() ?: error("главный телефон закрыл соединение")
         }.onFailure {
             disconnect()
         }

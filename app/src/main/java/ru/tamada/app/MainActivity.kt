@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
@@ -36,28 +35,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.ui.TamadaViewModel
 import ru.tamada.app.ui.screens.AppSettingsScreen
 import ru.tamada.app.ui.screens.DictationDialog
+import ru.tamada.app.ui.screens.EveningScreen
 import ru.tamada.app.ui.screens.EventsHomeScreen
 import ru.tamada.app.ui.screens.GamesScreen
-import ru.tamada.app.ui.screens.GuestCheckInScreen
+import ru.tamada.app.ui.screens.GuestsScreen
 import ru.tamada.app.ui.screens.LiveHostScreen
 import ru.tamada.app.ui.screens.RemoteControlScreen
-import ru.tamada.app.ui.screens.ScenarioScreen
-import ru.tamada.app.ui.screens.SetupScreen
+import ru.tamada.app.ui.screens.SettingsSection
 import ru.tamada.app.ui.theme.TamadaTheme
 
 private enum class RootDestination {
@@ -67,12 +62,12 @@ private enum class RootDestination {
     EVENT_DETAIL
 }
 
-private enum class TamadaTab(val route: String, val label: String, val icon: ImageVector) {
-    SCENARIO("scenario", "Сценарий", Icons.Default.AutoAwesome),
-    PLAN("setup", "План", Icons.Default.Tune),
-    GUESTS("guests", "Гости", Icons.Default.Group),
-    GAMES("games", "Игры", Icons.Default.Casino),
-    LIVE("live", "Эфир", Icons.Default.Videocam)
+/** In the order of the party itself: what we plan, who comes, what we play, and the evening. */
+private enum class TamadaTab(val label: String, val icon: ImageVector) {
+    EVENING("Вечер", Icons.Default.Tune),
+    GUESTS("Гости", Icons.Default.Group),
+    GAMES("Игры", Icons.Default.Casino),
+    LIVE("Эфир", Icons.Default.Videocam)
 }
 
 class MainActivity : ComponentActivity() {
@@ -90,11 +85,26 @@ class MainActivity : ComponentActivity() {
                 var rootDest by rememberSaveable {
                     mutableStateOf(if (vm.uiState.value.isLive) RootDestination.EVENT_DETAIL else RootDestination.HOME_EVENTS)
                 }
+                var tab by rememberSaveable { mutableStateOf(if (vm.uiState.value.isLive) TamadaTab.LIVE else TamadaTab.EVENING) }
+                // Outlives a visit to the settings: the tab, its sections and the scroll stay as they were.
+                val tabStates = rememberSaveableStateHolder()
                 var settingsReturnTo by rememberSaveable { mutableStateOf(RootDestination.HOME_EVENTS) }
+                var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
                 var confirmLeaveLive by remember { mutableStateOf(false) }
 
                 fun leaveEvent() {
                     if (state.isLive) confirmLeaveLive = true else rootDest = RootDestination.HOME_EVENTS
+                }
+
+                fun openEvent() {
+                    tab = if (vm.uiState.value.isLive) TamadaTab.LIVE else TamadaTab.EVENING
+                    rootDest = RootDestination.EVENT_DETAIL
+                }
+
+                fun openSettings(section: SettingsSection? = null) {
+                    settingsReturnTo = rootDest
+                    settingsSection = section
+                    rootDest = RootDestination.APP_SETTINGS
                 }
 
                 // Without these the system Back gesture closed the app, party and all.
@@ -102,7 +112,11 @@ class MainActivity : ComponentActivity() {
                     when (rootDest) {
                         RootDestination.APP_SETTINGS -> rootDest = settingsReturnTo
                         RootDestination.EVENT_DETAIL ->
-                            if (state.dimScreenForTripod) vm.toggleTripodDimScreen() else leaveEvent()
+                            when {
+                                state.dimScreenForTripod -> vm.toggleTripodDimScreen()
+                                tab != TamadaTab.EVENING -> tab = TamadaTab.EVENING
+                                else -> leaveEvent()
+                            }
                         else -> rootDest = RootDestination.HOME_EVENTS
                     }
                 }
@@ -148,7 +162,7 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.OpenDocument()
                 ) { uri ->
                     if (uri != null) {
-                        vm.importEventFromUri(uri) { rootDest = RootDestination.EVENT_DETAIL }
+                        vm.importEventFromUri(uri) { openEvent() }
                     }
                 }
 
@@ -175,11 +189,8 @@ class MainActivity : ComponentActivity() {
                                 TopAppBar(
                                     title = { Text("Тамада") },
                                     actions = {
-                                        IconButton(onClick = {
-                                            settingsReturnTo = RootDestination.HOME_EVENTS
-                                            rootDest = RootDestination.APP_SETTINGS
-                                        }) {
-                                            Icon(Icons.Default.Settings, contentDescription = "Настройки программы")
+                                        IconButton(onClick = { openSettings() }) {
+                                            Icon(Icons.Default.Settings, contentDescription = "Настройки")
                                         }
                                     }
                                 )
@@ -190,11 +201,11 @@ class MainActivity : ComponentActivity() {
                                     state = state,
                                     onCreateNewEvent = { title ->
                                         vm.createNewEvent(title)
-                                        rootDest = RootDestination.EVENT_DETAIL
+                                        openEvent()
                                     },
                                     onOpenEvent = { ev ->
                                         vm.selectEvent(ev)
-                                        rootDest = RootDestination.EVENT_DETAIL
+                                        openEvent()
                                     },
                                     onExportEvent = vm::exportEventJson,
                                     onDeleteEvent = vm::deleteEvent,
@@ -204,7 +215,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenRemoteMode = { rootDest = RootDestination.REMOTE_CONTROL },
                                     onStartSoloMode = {
                                         vm.createSoloCompanionEvent()
-                                        rootDest = RootDestination.EVENT_DETAIL
+                                        openEvent()
                                     }
                                 )
                             }
@@ -215,7 +226,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             topBar = {
                                 TopAppBar(
-                                    title = { Text("Пульт управления") },
+                                    title = { Text("Пульт") },
                                     navigationIcon = {
                                         IconButton(onClick = { rootDest = RootDestination.HOME_EVENTS }) {
                                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
@@ -234,7 +245,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             topBar = {
                                 TopAppBar(
-                                    title = { Text("Настройки программы") },
+                                    title = { Text("Настройки") },
                                     navigationIcon = {
                                         IconButton(onClick = { rootDest = settingsReturnTo }) {
                                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
@@ -246,6 +257,10 @@ class MainActivity : ComponentActivity() {
                             Box(modifier = Modifier.padding(innerPadding)) {
                                 AppSettingsScreen(
                                     state = state,
+                                    openedOn = settingsSection,
+                                    onSelectMusicService = vm::selectCloudMusicService,
+                                    onSelectMusicPolicy = vm::selectMusicTimeoutPolicy,
+                                    onSelectDanceLimit = vm::selectDanceLimit,
                                     onReconnectIpc = vm::reconnectIpc,
                                     onSelectLlmProvider = vm::selectLlmProvider,
                                     onUpdateLlmBaseUrl = vm::updateLlmBaseUrl,
@@ -277,39 +292,25 @@ class MainActivity : ComponentActivity() {
                     }
 
                     RootDestination.EVENT_DETAIL -> {
-                        val navController = rememberNavController()
-                        val backStackEntry by navController.currentBackStackEntryAsState()
-                        val currentRoute = backStackEntry?.destination?.route ?: TamadaTab.SCENARIO.route
-
-                        fun navigateToTab(route: String) {
-                            navController.navigate(route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
-                                }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
+                        // Alone there is nobody to put on the list.
+                        val tabs = TamadaTab.entries.filter { it != TamadaTab.GUESTS || !state.plan.isSolo }
 
                         Scaffold(
                             topBar = {
                                 if (!state.dimScreenForTripod) {
                                     TopAppBar(
-                                        title = { Text(state.eventTitle.ifBlank { "Мероприятие" }) },
+                                        title = { Text(state.eventTitle.ifBlank { "Праздник" }) },
                                         navigationIcon = {
                                             IconButton(onClick = ::leaveEvent) {
                                                 Icon(
                                                     Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Все мероприятия"
+                                                    contentDescription = "Все праздники"
                                                 )
                                             }
                                         },
                                         actions = {
-                                            IconButton(onClick = {
-                                                settingsReturnTo = RootDestination.EVENT_DETAIL
-                                                rootDest = RootDestination.APP_SETTINGS
-                                            }) {
-                                                Icon(Icons.Default.Settings, contentDescription = "Настройки программы")
+                                            IconButton(onClick = { openSettings() }) {
+                                                Icon(Icons.Default.Settings, contentDescription = "Настройки")
                                             }
                                         }
                                     )
@@ -318,144 +319,127 @@ class MainActivity : ComponentActivity() {
                             bottomBar = {
                                 if (!state.dimScreenForTripod) {
                                     NavigationBar {
-                                        TamadaTab.entries.forEach { tab ->
+                                        tabs.forEach { item ->
                                             NavigationBarItem(
-                                                selected = currentRoute == tab.route,
-                                                onClick = { navigateToTab(tab.route) },
-                                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                                label = { Text(tab.label) }
+                                                selected = tab == item,
+                                                onClick = { tab = item },
+                                                icon = { Icon(item.icon, contentDescription = null) },
+                                                label = { Text(item.label) }
                                             )
                                         }
                                     }
                                 }
                             }
                         ) { innerPadding ->
-                            NavHost(
-                                navController = navController,
-                                startDestination = TamadaTab.SCENARIO.route,
-                                modifier = Modifier.padding(innerPadding)
-                            ) {
-                                composable(TamadaTab.SCENARIO.route) {
-                                    ScenarioScreen(
-                                        state = state,
-                                        onUpdateScenario = vm::updateScenario,
-                                        onUpdateSoloProfile = vm::updateSoloProfile,
-                                        onDictatedSoloInfo = vm::appendDictatedSoloInfo,
-                                        onListen = vm::listenOnDevice,
-                                        onGenerateScenario = vm::generateScenarioScript
-                                    )
-                                }
-                                composable(TamadaTab.PLAN.route) {
-                                    SetupScreen(
-                                        state = state,
-                                        onUpdateEventTitle = vm::updateEventTitle,
-                                        onExportEvent = vm::exportActiveEventJson,
-                                        onSelectMode = vm::updatePartyMode,
-                                        onChangeHours = vm::updateDurationHours,
-                                        onUpdateTableMenuText = vm::updateTableMenuText,
-                                        onNextToGuests = { navigateToTab(TamadaTab.GUESTS.route) }
-                                    )
-                                }
-                                composable(TamadaTab.GUESTS.route) {
-                                    GuestCheckInScreen(
-                                        state = state,
-                                        onRecordAndAddGuest = vm::recordAndAddGuest,
-                                        onQuickAddGuest = vm::addGuestQuick,
-                                        onRemoveGuest = vm::removeGuest,
-                                        onCallGuestViaTelegram = vm::callGuestToTableViaTelegram,
-                                        onToggleTelegramOnboarding = vm::toggleTelegramOnboarding,
-                                        onAddGuestFromDirectory = vm::addGuestFromDirectory,
-                                        onToggleGuestPresence = vm::toggleGuestPresence,
-                                        onToggleGuestAlcohol = vm::toggleGuestDrinksAlcohol,
-                                        onToggleGuestModerator = vm::toggleGuestModerator,
-                                        onToggleGuestDj = vm::toggleGuestDj,
-                                        onStartLive = {
-                                            vm.startParty()
-                                            navigateToTab(TamadaTab.LIVE.route)
-                                        }
-                                    )
-                                }
-                                composable(TamadaTab.GAMES.route) {
-                                    GamesScreen(
-                                        state = state,
-                                        onSelectCategory = vm::selectGameCategory,
-                                        onNextCard = vm::nextGameCard,
-                                        onSpeakCurrentCard = vm::speakActiveGameCard,
-                                        onRevealAndSpeakAnswer = vm::revealAndSpeakGameAnswer,
-                                        onGenerateAiRound = vm::generateAiGameRound,
-                                        onStartDanceBreak = vm::startDanceBreak,
-                                        onSendSecretToGuest = vm::sendSecretGameCardToGuest,
-                                        onRollDice = vm::rollDice,
-                                        onFlipCoin = vm::flipCoin,
-                                        onSpokenGameAnswer = { spoken, lang -> vm.submitSpokenGameAnswer(spoken, lang) },
-                                        onStartTelegramLottery = vm::startTelegramDiceLottery,
-                                        onFinishTelegramLottery = vm::finishTelegramDiceLottery,
-                                        onGenerateOfflinePack = { count -> vm.generateOfflineRoundsPack(count) },
-                                        onGenerateFlightMegaPack = vm::generateFlightCruiseMegaPack,
-                                        onStopOfflinePack = vm::stopOfflinePackGeneration,
-                                        onToggleWikipediaFacts = vm::setUseWikipediaFacts,
-                                        onImportBook = vm::importKnowledgeBook,
-                                        onClearBooks = vm::clearKnowledgeBooks,
-                                        onSetCompetitionMode = vm::setGameCompetitionMode,
-                                        onSetPlayerCount = vm::setGamePlayerCount,
-                                        onCyclePlayerLanguage = vm::cyclePlayerLanguage,
-                                        onListen = vm::listenOnDevice,
-                                        onResetScoreboard = vm::resetGameScoreboard,
-                                        onAnnounceWinner = vm::announceGameFinalResults,
-                                        onContestWon = vm::finishContest,
-                                        onToggleLanguage = vm::toggleGameLanguage,
-                                        onStartBattleship = vm::startNewBattleship,
-                                        onFireBattleship = vm::fireBattleshipAt
-                                    )
-                                }
-                                composable(TamadaTab.LIVE.route) {
-                                    LiveHostScreen(
-                                        state = state,
-                                        hasCameraPermission = hasCameraPermission,
-                                        onVisionMetrics = vm::updateVisionMetrics,
-                                        onVisionSnapshot = vm::onVisionSnapshot,
-                                        onTriggerAction = vm::triggerAction,
-                                        onCycleGuestMood = vm::cycleGuestMood,
-                                        onToggleSlowMode = {
-                                            val next = if (state.plan.pacingMode == PacingMode.SLOWED) {
-                                                PacingMode.NORMAL
-                                            } else {
-                                                PacingMode.SLOWED
-                                            }
-                                            vm.setPacingMode(next)
-                                        },
-                                        onToggleDimScreen = vm::toggleTripodDimScreen,
-                                        onStartParty = vm::startParty,
-                                        onStopParty = vm::stopParty,
-                                        onInterruptHost = vm::interruptHostNow,
-                                        onAskOpenFloor = vm::askOpenFloor,
-                                        onConfirmGuestFloor = { guestName -> vm.confirmGuestFloor(guestName) },
-                                        onFinishGuestFloor = vm::finishGuestFloorAndThank,
-                                        onDeclineGuestFloor = vm::declineGuestFloor,
-                                        onCancelFloor = vm::cancelFloor,
-                                        onTriggerSfx = vm::triggerSoundEffect,
-                                        onToggleMusic = vm::toggleBackgroundMusic,
-                                        onSetZoom = vm::setCameraZoom,
-                                        onFlipCamera = vm::flipCamera,
-                                        onToggleAutoPhoto = vm::setAutoPhotographerEnabled,
-                                        onCapturePhotoNow = vm::capturePhotoMomentNow,
-                                        onSendPhotoAlbum = vm::sendPhotoAlbumToTelegram,
-                                        onToggleAutoVolume = vm::setAutoVolumeEnabled,
-                                        onDistributeMissions = vm::distributeSecretMissions,
-                                        onRevealMissions = vm::revealSecretMissions,
-                                        onAddQuickReminder = vm::addQuickReminder,
-                                        onAddNewYearChimes = vm::addNewYearChimesReminder,
-                                        onRemoveReminder = vm::removeReminder,
-                                        onAnnounceOscars = vm::announcePartyOscars,
-                                        onApproveMusic = { id -> vm.approveMusicRequest(id) },
-                                        onRejectMusic = vm::rejectMusicRequest,
-                                        onCycleDanceLimit = vm::cycleDanceLimitMinutes,
-                                        onToggleAutoVideo = vm::setAutoRecordToastVideo,
-                                        onToastVideoSaved = vm::onToastVideoSaved,
-                                        onStartChildPoem = vm::startChildPoemRecording,
-                                        onCycleCloudMusic = vm::cycleCloudMusicService,
-                                        onCycleMusicTimeout = vm::cycleMusicTimeoutPolicy
-                                    )
+                            Box(modifier = Modifier.padding(innerPadding)) {
+                                tabStates.SaveableStateProvider("${state.activeEventId}/$tab") {
+                                    when (tab) {
+                                        TamadaTab.EVENING -> EveningScreen(
+                                            state = state,
+                                            onUpdateEventTitle = vm::updateEventTitle,
+                                            onChangeHours = vm::updateDurationHours,
+                                            onUpdateTableMenuText = vm::updateTableMenuText,
+                                            onUpdateScenario = vm::updateScenario,
+                                            onUpdateSoloProfile = vm::updateSoloProfile,
+                                            onDictatedSoloInfo = vm::appendDictatedSoloInfo,
+                                            onListen = vm::listenOnDevice,
+                                            onGenerateScenario = vm::generateScenarioScript,
+                                            onNext = { tab = if (state.plan.isSolo) TamadaTab.GAMES else TamadaTab.GUESTS }
+                                        )
+                                        TamadaTab.GUESTS -> GuestsScreen(
+                                            state = state,
+                                            onRecordAndAddGuest = vm::recordAndAddGuest,
+                                            onQuickAddGuest = vm::addGuestQuick,
+                                            onRemoveGuest = vm::removeGuest,
+                                            onCallGuestViaTelegram = vm::callGuestToTableViaTelegram,
+                                            onToggleTelegramOnboarding = vm::toggleTelegramOnboarding,
+                                            onAddGuestFromDirectory = vm::addGuestFromDirectory,
+                                            onToggleGuestPresence = vm::toggleGuestPresence,
+                                            onToggleGuestAlcohol = vm::toggleGuestDrinksAlcohol,
+                                            onToggleGuestModerator = vm::toggleGuestModerator,
+                                            onToggleGuestDj = vm::toggleGuestDj,
+                                            onOpenTelegramSettings = { openSettings(SettingsSection.TELEGRAM) },
+                                            onNext = { tab = TamadaTab.GAMES }
+                                        )
+                                        TamadaTab.GAMES -> GamesScreen(
+                                            state = state,
+                                            onSelectCategory = vm::selectGameCategory,
+                                            onNextCard = vm::nextGameCard,
+                                            onSpeakCurrentCard = vm::speakActiveGameCard,
+                                            onRevealAndSpeakAnswer = vm::revealAndSpeakGameAnswer,
+                                            onGenerateAiRound = vm::generateAiGameRound,
+                                            onStartDanceBreak = vm::startDanceBreak,
+                                            onSendSecretToGuest = vm::sendSecretGameCardToGuest,
+                                            onRollDice = vm::rollDice,
+                                            onFlipCoin = vm::flipCoin,
+                                            onSpokenGameAnswer = { spoken, lang -> vm.submitSpokenGameAnswer(spoken, lang) },
+                                            onStartTelegramLottery = vm::startTelegramDiceLottery,
+                                            onFinishTelegramLottery = vm::finishTelegramDiceLottery,
+                                            onGenerateOfflinePack = { count -> vm.generateOfflineRoundsPack(count) },
+                                            onGenerateFlightMegaPack = vm::generateFlightCruiseMegaPack,
+                                            onStopOfflinePack = vm::stopOfflinePackGeneration,
+                                            onToggleWikipediaFacts = vm::setUseWikipediaFacts,
+                                            onImportBook = vm::importKnowledgeBook,
+                                            onClearBooks = vm::clearKnowledgeBooks,
+                                            onSetCompetitionMode = vm::setGameCompetitionMode,
+                                            onSetPlayerCount = vm::setGamePlayerCount,
+                                            onCyclePlayerLanguage = vm::cyclePlayerLanguage,
+                                            onListen = vm::listenOnDevice,
+                                            onResetScoreboard = vm::resetGameScoreboard,
+                                            onAnnounceWinner = vm::announceGameFinalResults,
+                                            onContestWon = vm::finishContest,
+                                            onToggleLanguage = vm::toggleGameLanguage,
+                                            onStartBattleship = vm::startNewBattleship,
+                                            onFireBattleship = vm::fireBattleshipAt,
+                                            onOpenSpeechSettings = { openSettings(SettingsSection.SPEECH) }
+                                        )
+                                        TamadaTab.LIVE -> LiveHostScreen(
+                                            state = state,
+                                            hasCameraPermission = hasCameraPermission,
+                                            onVisionMetrics = vm::updateVisionMetrics,
+                                            onVisionSnapshot = vm::onVisionSnapshot,
+                                            onTriggerAction = vm::triggerAction,
+                                            onCycleGuestMood = vm::cycleGuestMood,
+                                            onToggleSlowMode = {
+                                                val next = if (state.plan.pacingMode == PacingMode.SLOWED) {
+                                                    PacingMode.NORMAL
+                                                } else {
+                                                    PacingMode.SLOWED
+                                                }
+                                                vm.setPacingMode(next)
+                                            },
+                                            onToggleDimScreen = vm::toggleTripodDimScreen,
+                                            onStartParty = vm::startParty,
+                                            onStopParty = vm::stopParty,
+                                            onInterruptHost = vm::interruptHostNow,
+                                            onAskOpenFloor = vm::askOpenFloor,
+                                            onConfirmGuestFloor = { guestName -> vm.confirmGuestFloor(guestName) },
+                                            onFinishGuestFloor = vm::finishGuestFloorAndThank,
+                                            onDeclineGuestFloor = vm::declineGuestFloor,
+                                            onCancelFloor = vm::cancelFloor,
+                                            onTriggerSfx = vm::triggerSoundEffect,
+                                            onToggleMusic = vm::toggleBackgroundMusic,
+                                            onStartDanceBreak = vm::startDanceBreak,
+                                            onSetZoom = vm::setCameraZoom,
+                                            onFlipCamera = vm::flipCamera,
+                                            onToggleAutoPhoto = vm::setAutoPhotographerEnabled,
+                                            onCapturePhotoNow = vm::capturePhotoMomentNow,
+                                            onSendPhotoAlbum = vm::sendPhotoAlbumToTelegram,
+                                            onToggleAutoVolume = vm::setAutoVolumeEnabled,
+                                            onDistributeMissions = vm::distributeSecretMissions,
+                                            onRevealMissions = vm::revealSecretMissions,
+                                            onAddQuickReminder = vm::addQuickReminder,
+                                            onAddNewYearChimes = vm::addNewYearChimesReminder,
+                                            onRemoveReminder = vm::removeReminder,
+                                            onAnnounceOscars = vm::announcePartyOscars,
+                                            onApproveMusic = { id -> vm.approveMusicRequest(id) },
+                                            onRejectMusic = vm::rejectMusicRequest,
+                                            onToggleAutoVideo = vm::setAutoRecordToastVideo,
+                                            onToastVideoSaved = vm::onToastVideoSaved,
+                                            onStartChildPoem = vm::startChildPoemRecording,
+                                            onOpenMusicSettings = { openSettings(SettingsSection.MUSIC) }
+                                        )
+                                    }
                                 }
                             }
                         }

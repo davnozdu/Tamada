@@ -60,7 +60,6 @@ import ru.tamada.app.domain.PacingMode
 import ru.tamada.app.domain.PartyDirector
 import ru.tamada.app.domain.PartyGamesCatalog
 import ru.tamada.app.domain.PartyLanguage
-import ru.tamada.app.domain.PartyMode
 import ru.tamada.app.domain.PartyOscarsGenerator
 import ru.tamada.app.domain.PartyPhase
 import ru.tamada.app.domain.PartyPlan
@@ -123,6 +122,9 @@ data class Dictation(
     val progress: String? = null
 )
 
+/** What Tamada said to an answer, for those who did not catch it by ear. */
+data class GameReply(val cardId: String, val text: String)
+
 data class TamadaUiState(
     val activeEventId: String = "",
     val eventTitle: String = "Новогодний вечер",
@@ -167,6 +169,8 @@ data class TamadaUiState(
     val selectedGameCategory: GameCategory? = null,
     val activeGameCard: GameCard? = PartyGamesCatalog.allCards.firstOrNull(),
     val showGameAnswer: Boolean = false,
+    val gameReply: GameReply? = null,
+    val lastRoll: String? = null,
     val isGeneratingGameRound: Boolean = false,
     val customOfflineGamesCount: Int = 0,
     val offlinePackStatus: String? = null,
@@ -276,7 +280,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 ?: CloudMusicService.default(plexConfigStore.load()),
             musicTimeoutPolicy = MusicApprovalTimeoutPolicy.entries
                 .firstOrNull { it.name == musicPrefs.getString("timeout_policy", null) }
-                ?: MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S
+                ?: MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S,
+            danceLimitMinutes = musicPrefs.getInt("dance_limit", 15)
         )
     }
 
@@ -457,9 +462,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (st.isSpeaking || st.dictation != null) rayaClient.stopListening() else rayaClient.startListening()
     }
 
-    private fun isSoloEvening(state: TamadaUiState = _uiState.value): Boolean =
-        state.plan.mode == PartyMode.SOLO_COMPANION ||
-            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+    private fun isSoloEvening(state: TamadaUiState = _uiState.value): Boolean = state.plan.isSolo
 
     /** One question to whichever LLM is selected; null when it is unavailable. */
     private suspend fun askLlm(
@@ -627,7 +630,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private fun isChildGuest(name: String): Boolean {
         val st = _uiState.value
         val guest = st.guests.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        return guest?.isChild ?: (st.plan.mode == PartyMode.KIDS)
+        return guest?.isChild ?: st.plan.isForKids
     }
 
     private fun giveFloor(guestName: String, isChild: Boolean, announcement: String, preSfxId: String?, source: String) {
@@ -1424,8 +1427,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val n = count.coerceIn(1, 2)
         skazClient.playSfxByQuery("rolling dice on wooden table", 0.9f)
         val dice = List(n) { fairRandom.nextInt(6) + 1 }
+        val result = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.rolled(it, dice) }
+        _uiState.update { it.copy(lastRoll = result) }
         speakAndLog(
-            text = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.rolled(it, dice) },
+            text = result,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
             postSfxId = null,
@@ -1436,8 +1441,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun flipCoin() {
         skazClient.playSfxByQuery("coin flip spin metallic", 0.9f)
         val heads = fairRandom.nextBoolean()
+        val result = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.coin(it, heads) }
+        _uiState.update { it.copy(lastRoll = result) }
         speakAndLog(
-            text = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.coin(it, heads) },
+            text = result,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
             postSfxId = null,
@@ -1480,7 +1487,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (judgingCardId == card.id) return
         val langs = languagesInPlay()
         if (_uiState.value.showGameAnswer && (card.answerOrHint != null || card.polyglot != null)) {
-            say(PolyglotPhrases.inEach(langs, PolyglotPhrases::alreadyAnswered), "Игра")
+            val reply = PolyglotPhrases.inEach(langs, PolyglotPhrases::alreadyAnswered)
+            _uiState.update { it.copy(gameReply = GameReply(card.id, reply)) }
+            say(reply, "Игра")
             return
         }
         judgingCardId = card.id
@@ -1520,6 +1529,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            _uiState.update { it.copy(gameReply = GameReply(card.id, judged.reply)) }
             speakAndLog(
                 text = judged.reply + scoreNote,
                 voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -2497,7 +2507,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun createSoloCompanionEvent() {
         val soloPlan = PartyPlan(
             title = "Уютный вечер с собеседником",
-            mode = PartyMode.SOLO_COMPANION,
             durationMinutes = 120,
             scenario = ScenarioSettings(
                 occasion = ru.tamada.app.domain.PartyOccasion.SOLO_EVENING,
@@ -2514,7 +2523,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             plan = soloPlan
         )
         eventStorage.saveEvent(newCard)
-        openEvent(newCard, "🌙 Создан режим собеседника для уютного вечера")
+        openEvent(newCard, "🌙 Вечер одному создан")
     }
 
     fun deleteEvent(eventId: String) {
@@ -2883,11 +2892,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
             _uiState.update { it.copy(isTestingLlm = false, llmTestStatus = status) }
         }
-    }
-
-    fun updatePartyMode(mode: PartyMode) {
-        _uiState.update { it.copy(plan = it.plan.copy(mode = mode)) }
-        persistActiveEvent()
     }
 
     fun updateScenario(scenario: ScenarioSettings) {
@@ -3369,38 +3373,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     // === Moderated Music Queue, Cloud Music Players & Dance Time Limit ===
 
-    fun cycleCloudMusicService() {
-        val entries = CloudMusicService.entries
-        val next = entries[(entries.indexOf(_uiState.value.cloudMusicService) + 1) % entries.size]
-        selectCloudMusicService(next)
-        _uiState.update {
-            it.copy(
-                extrasStatus = if (next.opensAnotherApp) {
-                    "🎵 ${next.labelRu} открывается поверх Тамады: пока он на экране, камера и микрофон не работают"
-                } else {
-                    "🎵 Плеер для заявок: ${next.labelRu}"
-                }
-            )
-        }
-    }
-
-    private val CloudMusicService.opensAnotherApp: Boolean get() = packageName != null
-
-    private fun selectCloudMusicService(service: CloudMusicService) {
+    fun selectCloudMusicService(service: CloudMusicService) {
         musicPrefs.edit().putString("service", service.name).apply()
         _uiState.update { it.copy(cloudMusicService = service) }
     }
 
-    fun cycleMusicTimeoutPolicy() {
-        val entries = MusicApprovalTimeoutPolicy.entries
-        val next = entries[(entries.indexOf(_uiState.value.musicTimeoutPolicy) + 1) % entries.size]
-        musicPrefs.edit().putString("timeout_policy", next.name).apply()
-        _uiState.update {
-            it.copy(
-                musicTimeoutPolicy = next,
-                extrasStatus = "🛡️ Если нет ответа диджея: ${next.labelRu}"
-            )
-        }
+    fun selectMusicTimeoutPolicy(policy: MusicApprovalTimeoutPolicy) {
+        musicPrefs.edit().putString("timeout_policy", policy.name).apply()
+        _uiState.update { it.copy(musicTimeoutPolicy = policy) }
     }
 
     fun updatePlexServerUrl(url: String) {
@@ -3442,7 +3422,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     if (res.started) (res.trackTitle ?: req.requestLabel) to null else null to "Plex: ${res.errorMessage}"
                 }
                 CloudMusicService.SKAZ -> null to null
-                CloudMusicService.NONE -> null to "музыка в Тамаде выключена, плеер выбирается на вкладке «Эфир»"
+                CloudMusicService.NONE -> null to "музыка в Тамаде выключена, плеер выбирается в ⚙️ Настройках"
                 else -> {
                     val track = req.resolvedTrackTitle?.let { title ->
                         CloudTrackInfo(
@@ -3566,16 +3546,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun cycleDanceLimitMinutes() {
-        val options = listOf(10, 15, 25, 0) // 0 = no auto-stop
-        _uiState.update { st ->
-            val nextIdx = (options.indexOf(st.danceLimitMinutes) + 1) % options.size
-            val nextVal = options[nextIdx]
-            st.copy(
-                danceLimitMinutes = nextVal,
-                extrasStatus = if (nextVal > 0) "⏱ Авто-стоп танцев через $nextVal мин" else "⏱ Авто-стоп танцев выключен"
-            )
-        }
+    /** @param minutes 0 = the music plays until somebody stops it */
+    fun selectDanceLimit(minutes: Int) {
+        musicPrefs.edit().putInt("dance_limit", minutes).apply()
+        _uiState.update { it.copy(danceLimitMinutes = minutes) }
     }
 
     private fun checkDanceTimeLimit() {
@@ -4193,7 +4167,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 feed = listOf(item) + it.feed.take(29),
-                extrasStatus = if (hasVoice) it.extrasStatus else "🔇 Голоса нет: установите Skaz или синтез речи Android (Настройки → Синтез речи)"
+                extrasStatus = if (hasVoice) it.extrasStatus else "🔇 Голоса нет: установите Skaz или включите синтез речи в настройках телефона"
             )
         }
     }

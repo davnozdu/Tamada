@@ -74,7 +74,7 @@ class PartyDirector {
         soloProfile: SoloProfile = SoloProfile()
     ): DirectorDecision? {
         val sc = plan.scenario
-        val isSolo = plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING
+        val isSolo = plan.isSolo
         val phase = computePhase(elapsedMinutes, plan.durationMinutes)
 
         // Dedicated Solo Companion Initiative Engine (comfortable 2..20 min interval!)
@@ -129,7 +129,7 @@ class PartyDirector {
 
         // 2. Awkward silence > 20 seconds -> unobtrusively revive the room
         if (observation.silenceSeconds >= 20) {
-            val hasKids = activeGuests.any { it.isChild } || plan.scenario.occasion == PartyOccasion.KIDS_PARTY
+            val hasKids = activeGuests.any { it.isChild } || plan.isForKids
             val type = when {
                 hasKids && phase == PartyPhase.ACTIVE_GAMES -> ActionType.GAME_KIDS
                 quietGuest != null -> ActionType.CHECK_IN_QUIET_GUEST
@@ -142,8 +142,7 @@ class PartyDirector {
         // 3. Toast schedule driven directly by ScenarioSettings (OFF by default; supports random range)
         if (sc.enableToasts &&
             sc.toastIntervalMinutes > 0 &&
-            plan.mode != PartyMode.KIDS &&
-            sc.occasion != PartyOccasion.KIDS_PARTY &&
+            !plan.isForKids &&
             plan.pacingMode != PacingMode.PAUSED
         ) {
             val minSec = sc.toastIntervalMinutes * 60L
@@ -199,7 +198,7 @@ class PartyDirector {
     fun buildFallbackScenarioScript(plan: PartyPlan, guests: List<Guest>): String {
         val sc = plan.scenario.safeFor(guests)
         val hours = (plan.durationMinutes / 60).coerceAtLeast(1)
-        if (plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING) {
+        if (plan.isSolo) {
             return buildString {
                 appendLine("Уютный вечер вдвоём с собеседником ($hours ч.)")
                 appendLine("Тон: тёплый, спокойный, дружеский — без шума и официоза.")
@@ -274,7 +273,7 @@ class PartyDirector {
             }
         }
 
-        val isSolo = plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING
+        val isSolo = plan.isSolo
         val systemPrompt = buildString {
             if (isSolo) {
                 append("Ты тёплый, душевный, остроумный друг-собеседник для человека, который сегодня отмечает вечер или праздник один (дома или в поездке). ")

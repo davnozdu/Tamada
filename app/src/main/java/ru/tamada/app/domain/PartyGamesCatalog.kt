@@ -6,32 +6,62 @@ import ru.tamada.ipc.IpcConstants
 enum class GameCategory(
     val titleRu: String,
     val emoji: String,
+    val aboutRu: String,
     val soloFriendly: Boolean = true,
     val madeByTamada: Boolean = false
 ) {
-    TRUTH_OR_FAKE("Верю — не верю", "🤔", true),
-    WOULD_YOU_RATHER("Что бы ты выбрал?", "⚖️", true),
-    SOLO_TRIVIA("Блиц-викторина", "🧠", true),
-    THREE_CLUES("3 подсказки", "🔍", true),
-    NAME_MANY("Назови побольше", "🧺", madeByTamada = true),
-    MEMORY("Запомни и повтори", "🐘", madeByTamada = true),
-    ODD_ONE("Что лишнее?", "🧩", madeByTamada = true),
-    QUICK_MATH("Быстрый счёт", "➗", madeByTamada = true),
-    TRANSLATOR("Переводчик", "🌍", madeByTamada = true),
-    PROVERBS("Закончи пословицу", "📜"),
-    TONGUE_TWISTERS("Скороговорки", "👅", madeByTamada = true),
-    TABLE_CONTESTS("Конкурсы за столом", "🏅", soloFriendly = false),
-    TWENTY_QUESTIONS("20 вопросов", "❓", true),
-    DANETKI("Данетки", "🕵️", true),
-    GUESS_MOVIE("Угадай фильм", "🎬", true),
-    FIVE_SECONDS("3 вещи за 5 сек", "⏱", true),
-    TEAM_VS_TEAM("Команда на команду", "⚔️", false),
-    WHO_AMONG_US("Кто из нас?", "👉", false),
-    TRUTH_OR_DARE("Правда или действие", "🎯", true),
-    DRINKING_GAMES("Алко-игры 18+", "🍻", false),
-    SEATED_CHARADES("Тихий Крокодил", "🎭", false),
-    KIDS_RIDDLES("Детские загадки", "🎅", false),
-    DANCE_PAUSE("Танцевальная пауза", "💃", false)
+    TRUTH_OR_FAKE("Верю — не верю", "🤔", "Правда это или выдумка", true),
+    WOULD_YOU_RATHER("Что бы ты выбрал?", "⚖️", "Два варианта, выбрать один", true),
+    SOLO_TRIVIA("Блиц-викторина", "🧠", "Вопрос и короткий ответ", true),
+    THREE_CLUES("3 подсказки", "🔍", "Отгадать по трём подсказкам", true),
+    NAME_MANY("Назови побольше", "🧺", "Слова на тему на время", madeByTamada = true),
+    MEMORY("Запомни и повтори", "🐘", "Повторить слова по порядку", madeByTamada = true),
+    ODD_ONE("Что лишнее?", "🧩", "Найти слово не из той компании", madeByTamada = true),
+    QUICK_MATH("Быстрый счёт", "➗", "Посчитать в уме", madeByTamada = true),
+    TRANSLATOR("Переводчик", "🌍", "Сказать слово на другом языке", madeByTamada = true),
+    PROVERBS("Закончи пословицу", "📜", "Начало есть, нужен конец"),
+    TONGUE_TWISTERS("Скороговорки", "👅", "Проговорить и не сбиться", madeByTamada = true),
+    TABLE_CONTESTS("Конкурсы за столом", "🏅", "Соревнуются гости, судит стол", soloFriendly = false),
+    TWENTY_QUESTIONS("20 вопросов", "❓", "Отгадать, спрашивая «да или нет»", true),
+    DANETKI("Данетки", "🕵️", "Разгадать странную историю", true),
+    GUESS_MOVIE("Угадай фильм", "🎬", "Фильм по описанию", true),
+    FIVE_SECONDS("3 вещи за 5 сек", "⏱", "Три ответа, пока не вышло время", true),
+    TEAM_VS_TEAM("Команда на команду", "⚔️", "Стол делится на две команды", false),
+    WHO_AMONG_US("Кто из нас?", "👉", "Все показывают на одного", false),
+    TRUTH_OR_DARE("Правда или действие", "🎯", "Честный ответ или задание", true),
+    DRINKING_GAMES("Алко-игры 18+", "🍻", "Кто проиграл, делает глоток", false),
+    SEATED_CHARADES("Тихий Крокодил", "🎭", "Изобразить сидя, без слов", false),
+    KIDS_RIDDLES("Детские загадки", "🎅", "Загадки и задания малышам", false),
+    DANCE_PAUSE("Танцевальная пауза", "💃", "Размяться под музыку", false)
+}
+
+/** How the games stand on the screen: by what the company is in the mood for. */
+enum class GameShelf(val titleRu: String, vararg val games: GameCategory) {
+    QUIZ(
+        "🧠 Вопросы и загадки", GameCategory.SOLO_TRIVIA, GameCategory.TRUTH_OR_FAKE, GameCategory.THREE_CLUES,
+        GameCategory.GUESS_MOVIE, GameCategory.PROVERBS, GameCategory.DANETKI, GameCategory.TWENTY_QUESTIONS,
+        GameCategory.KIDS_RIDDLES
+    ),
+    WORDS(
+        "🔤 Слова, память и счёт", GameCategory.NAME_MANY, GameCategory.MEMORY, GameCategory.ODD_ONE,
+        GameCategory.QUICK_MATH, GameCategory.TRANSLATOR, GameCategory.TONGUE_TWISTERS
+    ),
+    COMPANY(
+        "🎉 Всей компанией", GameCategory.TABLE_CONTESTS, GameCategory.TEAM_VS_TEAM, GameCategory.SEATED_CHARADES,
+        GameCategory.WHO_AMONG_US, GameCategory.DANCE_PAUSE, GameCategory.DRINKING_GAMES
+    ),
+    TALK(
+        "💬 Поговорить и посмеяться", GameCategory.WOULD_YOU_RATHER, GameCategory.TRUTH_OR_DARE, GameCategory.FIVE_SECONDS
+    );
+
+    companion object {
+        /** The shelves with what this company can play; alone, a shelf may have nothing on it and is left out. */
+        fun stocked(isSolo: Boolean, allow18Plus: Boolean): Map<GameShelf, List<GameCategory>> = entries
+            .associateWith { shelf ->
+                shelf.games.filter { (!isSolo || it.soloFriendly) && (allow18Plus || it != GameCategory.DRINKING_GAMES) }
+            }
+            .filterValues { it.isNotEmpty() }
+    }
 }
 
 data class GameCard(

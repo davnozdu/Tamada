@@ -71,7 +71,7 @@ class TamadaRemoteClient(private val context: Context) {
 
     suspend fun fetchStatus(hostAddress: String, pin: String): Result<RemoteHostStatus> = withContext(Dispatchers.IO) {
         val base = normalizeBase(hostAddress)
-        if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес Хоста"))
+        if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес главного телефона"))
         var conn: HttpURLConnection? = null
         try {
             conn = (URL("$base/status").openConnection() as HttpURLConnection).apply {
@@ -109,7 +109,7 @@ class TamadaRemoteClient(private val context: Context) {
 
     private fun HttpURLConnection.requireEntry() {
         when (responseCode) {
-            401 -> throw PinRefusedException("введите PIN с экрана Хоста (вкладка «Эфир»)")
+            401 -> throw PinRefusedException("введите PIN с главного телефона: вкладка «Эфир», раздел «Пульт»")
             429 -> throw PinRefusedException("слишком много неверных PIN, подождите минуту")
         }
     }
@@ -122,7 +122,7 @@ class TamadaRemoteClient(private val context: Context) {
         value: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val base = normalizeBase(hostAddress)
-        if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес Хоста"))
+        if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес главного телефона"))
         var conn: HttpURLConnection? = null
         try {
             val payload = JSONObject().apply {
