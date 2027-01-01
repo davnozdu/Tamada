@@ -69,8 +69,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":ipc-contract"))
-
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

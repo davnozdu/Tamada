@@ -21,5 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Tamada"
-include(":ipc-contract")
 include(":app")

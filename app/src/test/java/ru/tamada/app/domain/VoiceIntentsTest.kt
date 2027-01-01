@@ -83,4 +83,26 @@ class VoiceIntentsTest {
         }
         assertEquals(null, VoiceIntents.gameCommand("The next one is a horse", asAnswer = true))
     }
+
+    @Test
+    fun `orders given through Raya are understood`() {
+        val orders = mapOf(
+            "Начинай вечер" to HostCommand.START, "запусти эфир" to HostCommand.START, "Открывай праздник!" to HostCommand.START,
+            "заканчивай вечер" to HostCommand.STOP, "останови эфир" to HostCommand.STOP,
+            "объяви тост" to HostCommand.TOAST, "Тост!" to HostCommand.TOAST, "скажи, пожалуйста, тост" to HostCommand.TOAST,
+            "включи музыку" to HostCommand.MUSIC_ON, "выключи музыку" to HostCommand.MUSIC_OFF, "останови музыку" to HostCommand.MUSIC_OFF,
+            "объяви танцы" to HostCommand.DANCE, "давай танцы" to HostCommand.DANCE,
+            "проведи игру" to HostCommand.ADULT_GAME, "устрой детскую игру" to HostCommand.KIDS_GAME, "проведи игру для детей" to HostCommand.KIDS_GAME,
+            "объяви подарки" to HostCommand.GIFTS, "помолчи" to HostCommand.SILENCE, "спроси кто хочет слово" to HostCommand.OPEN_FLOOR
+        )
+        orders.forEach { (said, command) -> assertEquals(said, command, VoiceIntents.hostCommand(said)) }
+    }
+
+    @Test
+    fun `talk about the evening is not an order`() {
+        listOf(
+            "не включай музыку", "какой сегодня хороший вечер", "вчера я сказал тост", "расскажи анекдот", "мне нравится эта музыка",
+            "следующая игра", "брось кубик", "музыка", "открой окно", "вечер", ""
+        ).forEach { assertNull(it, VoiceIntents.hostCommand(it)) }
+    }
 }

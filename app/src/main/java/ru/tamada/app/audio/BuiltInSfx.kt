@@ -3,12 +3,13 @@ package ru.tamada.app.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.Uri
 import android.util.Log
 import ru.tamada.app.R
 import ru.tamada.ipc.IpcConstants
 
-/** Tamada's own effects for when Skaz is not there; synthesized by tools/make_sfx.py. */
-class BuiltInSfx(private val context: Context) {
+/** Short effects: recordings lent by Skaz and, where there is none, Tamada's own, synthesized by tools/make_sfx.py. */
+class BuiltInSfx(private val context: Context, private val lent: LentSounds) {
 
     /** @param leadMs how long speech waits: the tail of a sound may ring under the first word */
     internal enum class Sound(val id: String, val resId: Int, val leadMs: Long) {
@@ -27,16 +28,25 @@ class BuiltInSfx(private val context: Context) {
 
     private var player: MediaPlayer? = null
 
+    /** How long speech waits for the sound; null when there is no such sound. */
+    fun leadMs(sfxId: String?): Long? = sfxId?.let { lent.find(it)?.leadMs ?: find(it)?.leadMs }
+
+    fun has(sfxId: String): Boolean = leadMs(sfxId) != null
+
     @Synchronized
     fun play(sfxId: String, volume: Float = 0.9f) {
-        val sound = find(sfxId) ?: return
+        val recording = lent.find(sfxId)?.file
+        val sound = find(sfxId)
+        if (recording == null && sound == null) return
         stop()
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         runCatching {
-            player = MediaPlayer.create(context, sound.resId, attributes, 0)?.apply {
+            val own = { sound?.let { MediaPlayer.create(context, it.resId, attributes, 0) } }
+            val lentPlayer = recording?.let { MediaPlayer.create(context, Uri.fromFile(it), null, attributes, 0) }
+            player = (lentPlayer ?: own())?.apply {
                 setVolume(volume, volume)
                 setOnCompletionListener(::release)
                 start()

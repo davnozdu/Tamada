@@ -8,7 +8,7 @@ enum class LlmProviderType(
     val supportsVision: Boolean
 ) {
     RAYA_LOCAL(
-        titleRu = "Рая (Локально IPC)",
+        titleRu = "Рая",
         defaultBaseUrl = "",
         defaultModel = "local-raya",
         requiresApiKey = false,

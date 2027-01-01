@@ -40,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ru.tamada.app.domain.PacingMode
@@ -105,6 +107,13 @@ class MainActivity : ComponentActivity() {
                     settingsReturnTo = rootDest
                     settingsSection = section
                     rootDest = RootDestination.APP_SETTINGS
+                }
+
+                LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.onShown() }
+                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.onHidden() }
+                // «Рая, скажи Тамаде: начинай вечер» may come while another screen is open.
+                LaunchedEffect(state.isLive) {
+                    if (state.isLive && rootDest != RootDestination.EVENT_DETAIL) openEvent()
                 }
 
                 // Without these the system Back gesture closed the app, party and all.
@@ -261,7 +270,7 @@ class MainActivity : ComponentActivity() {
                                     onSelectMusicService = vm::selectCloudMusicService,
                                     onSelectMusicPolicy = vm::selectMusicTimeoutPolicy,
                                     onSelectDanceLimit = vm::selectDanceLimit,
-                                    onReconnectIpc = vm::reconnectIpc,
+                                    onSelectVoice = vm::selectVoice,
                                     onSelectLlmProvider = vm::selectLlmProvider,
                                     onUpdateLlmBaseUrl = vm::updateLlmBaseUrl,
                                     onUpdateLlmModel = vm::updateLlmModel,

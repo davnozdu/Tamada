@@ -17,18 +17,14 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <uses-permission android:name="ru.tamada.permission.IPC_ACCESS" />
     <!-- Toast videos go to the gallery; newer Android needs no permission for that -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Android 11+ package visibility for Skaz, Raya, Cloud Music players, and Speech Recognition -->
     <queries>
-        <intent>
-            <action android:name="ru.tamada.ipc.ACTION_SKAZ_SERVICE" />
-        </intent>
-        <intent>
-            <action android:name="ru.tamada.ipc.ACTION_RAYA_SERVICE" />
-        </intent>
+        <!-- The other apps of the same owner, see ru.tamada.app.ipc.HelperApp -->
+        <package android:name="com.davnozdu.supertonic.tts.fork" />
+        <package android:name="com.davnozdu.openvision" />
         <intent>
             <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
         </intent>
@@ -71,7 +67,13 @@
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
 
-        <!-- Shares recorded 10s voice/face samples with Raya via content:// URI -->
+        <!-- «Рая, скажи Тамаде…»: answers only to Raya, whose signature is checked with every call -->
+        <provider
+            android:name=".ipc.PartyCommands"
+            android:authorities="${applicationId}.commands"
+            android:exported="true" />
+
+        <!-- Hands a downloaded update to the installer -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

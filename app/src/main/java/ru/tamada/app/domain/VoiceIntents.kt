@@ -14,6 +14,9 @@ private val WORD = Regex("[\\p{L}\\p{N}]+")
 
 enum class VoiceGameCommand { ROLL_ONE, ROLL_TWO, FLIP_COIN, NEXT_CARD, REVEAL_ANSWER }
 
+/** What the owner orders through Raya: the same as the buttons of the live screen. */
+enum class HostCommand { START, STOP, TOAST, OPEN_FLOOR, ADULT_GAME, KIDS_GAME, GIFTS, DANCE, MUSIC_ON, MUSIC_OFF, SILENCE }
+
 /**
  * Recognises what a phrase heard at the table asks for.
  * Works on whole words: «культура» is not «ура», and «в следующем году» is not "next card".
@@ -58,6 +61,37 @@ object VoiceIntents {
         val asksAnswer = w.any { it in setOf("какой", "скажи", "покажи", "назови", "озвучь") }
         if (asksAnswer && "ответ" in w) return VoiceGameCommand.REVEAL_ANSWER
         return null
+    }
+
+    private val beginVerbs = setOf("начни", "начинай", "начинаем", "начнем", "запусти", "запускай", "открой", "открывай", "веди")
+    private val endVerbs = setOf("закончи", "заканчивай", "заканчиваем", "заверши", "завершай", "завершаем", "останови", "закрой", "закрывай")
+    private val onVerbs = setOf("включи", "включай", "поставь", "запусти", "заведи", "сыграй", "играй", "давай")
+    private val offVerbs = setOf("выключи", "выключай", "останови", "убери", "заглуши", "отключи")
+    private val announceVerbs = setOf("объяви", "объявляй", "скажи", "произнеси", "предложи", "устрой", "проведи", "давай", "сделай", "запусти", "начни")
+
+    /** An order is short and begins with its verb: «объяви тост», «включи музыку». A talk about a toast is not one. */
+    fun hostCommand(raw: String): HostCommand? {
+        val w = spokenWords(raw).dropWhile { it == "ну" || it == "а" || it == "и" || it == "давай" || it == "пожалуйста" }
+            .filterNot { it == "пожалуйста" || it == "нам" || it == "нашу" || it == "наш" }
+        if (w.isEmpty() || w.size > 4 || "не" in w) return null
+        fun has(vararg stems: String) = w.any { word -> stems.any { word.startsWith(it) } }
+        val verb = w.first()
+        val isBare = w.size == 1
+        return when {
+            (verb in setOf("помолчи", "замолчи", "тихо", "тише", "молчи", "хватит") && w.size <= 2) -> HostCommand.SILENCE
+            verb in endVerbs && has("вечер", "эфир", "праздник") -> HostCommand.STOP
+            verb in beginVerbs && has("вечер", "эфир", "праздник") -> HostCommand.START
+            verb in offVerbs && has("музык", "песн") -> HostCommand.MUSIC_OFF
+            verb in onVerbs && has("музык") -> HostCommand.MUSIC_ON
+            (isBare || verb in announceVerbs || verb in onVerbs) && has("танц", "потанцуем") -> HostCommand.DANCE
+            (isBare || verb in announceVerbs) && has("тост") -> HostCommand.TOAST
+            (isBare || verb in announceVerbs) && has("подарк", "подарок") -> HostCommand.GIFTS
+            verb in announceVerbs && has("игр", "шарад", "конкурс") ->
+                if (has("детск", "детей", "ребят", "ребен")) HostCommand.KIDS_GAME else HostCommand.ADULT_GAME
+            w.take(2) == listOf("кто", "хочет") && has("слово", "сказать") -> HostCommand.OPEN_FLOOR
+            verb in setOf("спроси", "дай", "дайте", "передай") && has("слово", "слова") -> HostCommand.OPEN_FLOOR
+            else -> null
+        }
     }
 
     private val goOn = setOf("дальше", "next", "dalsi", "weiter", "volgende")

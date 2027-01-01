@@ -7,11 +7,13 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.view.KeyEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import ru.tamada.app.ipc.SkazBridge
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -82,8 +84,8 @@ class CloudMusicDispatcher(private val context: Context) {
     private var plexPlayer: MediaPlayer? = null
     private var plexRequest = 0
 
-    /** Called on the main thread when a Plex track has played to its end. */
-    var onPlexTrackFinished: () -> Unit = {}
+    /** Called on the main thread when a track of Plex or Skaz has played to its end. */
+    var onTrackFinished: () -> Unit = {}
 
     suspend fun testPlexServer(serverUrl: String, token: String): Result<String> = withContext(Dispatchers.IO) {
         val base = serverUrl.trim().trimEnd('/')
@@ -170,25 +172,7 @@ class CloudMusicDispatcher(private val context: Context) {
             }
 
             val streamUrl = "$base$partKey?X-Plex-Token=$encodedTok"
-            val level = volume.coerceIn(0.05f, 1f)
-            val mp = MediaPlayer()
-            try {
-                mp.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                mp.setDataSource(streamUrl)
-                mp.setVolume(level, level)
-                mp.setOnCompletionListener {
-                    if (releaseIfCurrent(mp)) onPlexTrackFinished()
-                }
-                mp.prepare()
-            } catch (e: Exception) {
-                mp.release()
-                throw e
-            }
+            val mp = preparedPlayer(volume) { setDataSource(streamUrl) }
             if (!startIfStillWanted(mp, request)) {
                 return@runCatching PlexPlayResult(false, cancelled = true, errorMessage = "Музыку уже остановили")
             }
@@ -198,6 +182,48 @@ class CloudMusicDispatcher(private val context: Context) {
         }.getOrElse { e ->
             PlexPlayResult(false, errorMessage = e.message ?: "Ошибка воспроизведения Plex")
         }
+    }
+
+    /**
+     * Plays a track lent by Skaz in the place of a Plex one, with the same volume and the same stop.
+     * @param fetch finds the track, which may take a download
+     */
+    suspend fun playLentInBackground(volume: Float, fetch: suspend () -> SkazBridge.Track?): PlexPlayResult = withContext(Dispatchers.IO) {
+        val request = beginPlexRequest()
+        val track = fetch() ?: return@withContext PlexPlayResult(
+            false, cancelled = !isCurrent(request), errorMessage = "музыка Skaz ещё не скачана, нужен интернет"
+        )
+        runCatching {
+            val mp = track.file.use { file -> preparedPlayer(volume) { setDataSource(file.fileDescriptor) } }
+            if (startIfStillWanted(mp, request)) {
+                PlexPlayResult(started = true, trackTitle = track.title)
+            } else {
+                PlexPlayResult(false, cancelled = true, errorMessage = "Музыку уже остановили")
+            }
+        }.getOrElse { PlexPlayResult(false, errorMessage = it.message ?: "трек не открылся") }
+    }
+
+    private fun preparedPlayer(volume: Float, open: MediaPlayer.() -> Unit): MediaPlayer {
+        val level = volume.coerceIn(0.05f, 1f)
+        val mp = MediaPlayer()
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            mp.open()
+            mp.setVolume(level, level)
+            mp.setOnCompletionListener {
+                if (releaseIfCurrent(mp)) onTrackFinished()
+            }
+            mp.prepare()
+        } catch (e: Exception) {
+            mp.release()
+            throw e
+        }
+        return mp
     }
 
     private fun findPlexTrackDirect(base: String, encodedTok: String, query: String): JSONObject? {
@@ -298,6 +324,9 @@ class CloudMusicDispatcher(private val context: Context) {
 
     @Synchronized
     private fun beginPlexRequest(): Int = ++plexRequest
+
+    @Synchronized
+    private fun isCurrent(request: Int) = request == plexRequest
 
     /** Loading takes seconds: by then the music may have been stopped or another track requested. */
     @Synchronized

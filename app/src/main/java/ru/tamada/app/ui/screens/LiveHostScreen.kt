@@ -91,7 +91,7 @@ fun LiveHostScreen(
     onFinishGuestFloor: () -> Unit,
     onDeclineGuestFloor: () -> Unit,
     onCancelFloor: () -> Unit,
-    onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
+    onTriggerSfx: (sfxId: String, label: String) -> Unit,
     onToggleMusic: () -> Unit,
     onStartDanceBreak: () -> Unit,
     onSetZoom: (Float) -> Unit,
@@ -339,7 +339,7 @@ private fun Music(
     state: TamadaUiState,
     onToggleMusic: () -> Unit,
     onDance: () -> Unit,
-    onSfx: (sfxId: String, query: String, label: String) -> Unit,
+    onSfx: (sfxId: String, label: String) -> Unit,
     onToggleAutoVolume: (Boolean) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -352,12 +352,12 @@ private fun Music(
         }
         Chips {
             listOf(
-                Triple("glass_clink", "clinking wine glasses cheers", "🥂 Звон бокалов"),
-                Triple("applause", "warm crowd applause", "👏 Аплодисменты"),
-                Triple("laughter", "friendly party laughter", "😂 Смех"),
-                Triple("drumroll", "short drumroll fanfare", "🥁 Барабанная дробь")
-            ).forEach { (id, query, label) ->
-                AssistChip(onClick = { onSfx(id, query, label.substringAfter(' ')) }, label = { Text(label) })
+                "glass_clink" to "🥂 Звон бокалов",
+                "applause" to "👏 Аплодисменты",
+                "laughter" to "😂 Смех",
+                "drumroll" to "🥁 Барабанная дробь"
+            ).forEach { (id, label) ->
+                AssistChip(onClick = { onSfx(id, label.substringAfter(' ')) }, label = { Text(label) })
             }
         }
         ToggleRow("Подстраивать громкость под шум", checked = state.autoVolumeEnabled, onCheckedChange = onToggleAutoVolume)

@@ -30,9 +30,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.tamada.app.PartyService
+import ru.tamada.app.audio.BuiltInSfx
 import ru.tamada.app.audio.CloudMusicDispatcher
 import ru.tamada.app.audio.CloudMusicService
 import ru.tamada.app.audio.CloudTrackInfo
+import ru.tamada.app.audio.LentSounds
 import ru.tamada.app.audio.LocalAudioAnalyzer
 import ru.tamada.app.audio.LocalAudioMetrics
 import ru.tamada.app.audio.MusicVolume
@@ -52,6 +54,7 @@ import ru.tamada.app.domain.GameScoreboardState
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
 import ru.tamada.app.domain.GuestTemperament
+import ru.tamada.app.domain.HostCommand
 import ru.tamada.app.domain.HostFeedItem
 import ru.tamada.app.domain.MusicApprovalTimeoutPolicy
 import ru.tamada.app.domain.MusicRequestStyle
@@ -79,9 +82,13 @@ import ru.tamada.app.domain.VoiceIntents
 import ru.tamada.app.domain.isUnsuitableMusicRequest
 import ru.tamada.app.domain.spokenWords
 import ru.tamada.app.domain.WordGames
-import ru.tamada.app.ipc.IpcConnectionState
-import ru.tamada.app.ipc.RayaIpcClient
-import ru.tamada.app.ipc.SkazIpcClient
+import ru.tamada.app.ipc.HelperApp
+import ru.tamada.app.ipc.HelperLink
+import ru.tamada.app.ipc.HostVoice
+import ru.tamada.app.ipc.PartyCommands
+import ru.tamada.app.ipc.RayaBridge
+import ru.tamada.app.ipc.SkazBridge
+import ru.tamada.app.ipc.SkazVoice
 import ru.tamada.app.ipc.SpeechText
 import ru.tamada.app.llm.ChatGptSubscriptionClient
 import ru.tamada.app.llm.LlmConfig
@@ -140,8 +147,14 @@ data class TamadaUiState(
     val currentPhase: PartyPhase = PartyPhase.WARMUP,
     val observation: TableObservation = TableObservation(),
     val feed: List<HostFeedItem> = emptyList(),
-    val skazState: IpcConnectionState = IpcConnectionState.FALLBACK,
-    val rayaState: IpcConnectionState = IpcConnectionState.FALLBACK,
+    val skaz: HelperLink = HelperLink(),
+    val skazLendsMusic: Boolean = false,
+    val skazVoices: List<SkazVoice> = emptyList(),
+    val hostVoice: String = "",
+    val dedMorozVoice: String = "",
+    val raya: HelperLink = HelperLink(),
+    val rayaHasAi: Boolean = false,
+    val rayaTranslates: Boolean = false,
     val isSpeaking: Boolean = false,
     val isRecordingSample: Boolean = false,
     val recordingSecondsLeft: Int = 0,
@@ -213,8 +226,15 @@ data class TamadaUiState(
 class TamadaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val skazClient = SkazIpcClient(appContext)
-    private val rayaClient = RayaIpcClient(appContext)
+    private val lentSounds = LentSounds(File(appContext.filesDir, "skaz_sounds"))
+    private val sfx = BuiltInSfx(appContext, lentSounds)
+    private val hostVoice = HostVoice(appContext, sfx)
+    private val skazBridge = SkazBridge(appContext, lentSounds)
+    private val rayaBridge = RayaBridge(appContext)
+    private val phrasesFromRaya = PhrasesFromRaya()
+    private var skazJob: Job? = null
+    private var rayaJob: Job? = null
+    private var rayaHeldAtMs: Long = 0L
     private val llmConfigStore = LlmConfigStore(appContext)
     private val openAiClient = OpenAiCompatibleClient()
     private val chatGptSubClient = ChatGptSubscriptionClient(appContext)
@@ -236,8 +256,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     // Level the current music was started with; ducking for speech is counted from it.
     private var musicTargetVolume = MusicVolume.DEFAULT
     private var externalPlayerActive = false
-    // Background mood to continue with when a Plex track ends; null for a single requested track.
-    private var plexMood: String? = null
+    // Background mood to continue with when a track ends; null for a single requested track.
+    private var backgroundMood: String? = null
+    private var skazMusicTurn = 0
     private val remoteServer = TamadaRemoteServer(appContext)
     private val onDeviceSpeech = OnDeviceSpeech(appContext)
     private var speechDownloadJob: Job? = null
@@ -380,87 +401,188 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         selectGameCategory(null)
-        skazClient.connect()
-        rayaClient.connect()
+        skazMusicTurn = fairRandom.nextInt(1000)
+        PartyCommands.host = phrasesFromRaya
 
         viewModelScope.launch {
-            skazClient.connectionState.collect { st ->
-                _uiState.update { it.copy(skazState = st) }
-            }
+            hostVoice.skazState.collect { onSkazState(it) }
+        }
+        viewModelScope.launch {
+            hostVoice.voices.collect { showVoices(it) }
         }
         viewModelScope.launch {
             onDeviceSpeech.models.collect { models -> _uiState.update { it.copy(speechModels = models) } }
         }
         viewModelScope.launch {
-            skazClient.isSpeaking.collect { speaking ->
+            hostVoice.isSpeaking.collect { speaking ->
                 _uiState.update { it.copy(isSpeaking = speaking) }
                 // Echo avoidance + automatic music ducking while Tamada speaks
                 localAudioAnalyzer.setPausedForSpeech(speaking)
                 if (!speaking) lastHostSpeechAtMs = System.currentTimeMillis()
                 applyMusicVolume()
-                letRayaListen()
             }
         }
-        viewModelScope.launch {
-            rayaClient.connectionState.collect { st ->
-                _uiState.update { it.copy(rayaState = st) }
-                // Raya may appear (or come back after an update) in the middle of the party.
-                if (st == IpcConnectionState.CONNECTED) letRayaListen()
-            }
-        }
-        viewModelScope.launch {
-            rayaClient.ambientStats.collect { stats ->
-                _uiState.update { state ->
-                    state.copy(
-                        observation = state.observation.copy(
-                            silenceSeconds = stats.silenceSeconds,
-                            roomEnergyDb = stats.roomEnergyDb
-                        )
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
-            rayaClient.transcripts.collect { event ->
-                val speakerId = event.speakerGuestId
-                if (speakerId != null) {
-                    _uiState.update { state ->
-                        state.copy(
-                            guests = state.guests.map { g ->
-                                if (g.id == speakerId) {
-                                    // «Устал» was set by hand and is not cancelled by one phrase.
-                                    g.copy(
-                                        lastSpokeAtMs = event.timestampMs,
-                                        mood = if (g.mood == GuestMood.TIRED) g.mood else GuestMood.ACTIVE
-                                    )
-                                } else {
-                                    g
-                                }
-                            }
-                        )
-                    }
-                }
-                if (_uiState.value.isLive) {
-                    handleInteractiveTranscript(event.text, event.speakerName, event.isWakeWordTriggered)
-                }
-            }
-        }
-        cloudMusic.onPlexTrackFinished = {
-            val mood = plexMood
+        cloudMusic.onTrackFinished = {
+            val mood = backgroundMood
             if (mood != null && _uiState.value.isMusicPlaying) {
-                playPlexMood(mood)
+                playMood(mood)
             } else {
                 _uiState.update { it.copy(isMusicPlaying = false) }
             }
         }
     }
 
-    /** Raya hears the party except for the host's own voice and the answers Tamada listens to itself. */
-    private fun letRayaListen() {
-        val st = _uiState.value
-        if (!st.isLive) return
-        if (st.isSpeaking || st.dictation != null) rayaClient.stopListening() else rayaClient.startListening()
+    // === Skaz and Raya ===
+
+    private var isOnScreen = false
+
+    /** Each time Tamada comes to the screen it looks for the other apps: one may just have been installed or updated. */
+    fun onShown() {
+        isOnScreen = true
+        hostVoice.connect()
+        findRaya()
+        if (PartyCommands.takeStart()) startParty()
     }
+
+    fun onHidden() {
+        isOnScreen = false
+    }
+
+    private fun onSkazState(voice: HelperLink.State) {
+        skazJob?.cancel()
+        _uiState.update {
+            it.copy(
+                skaz = HelperLink(
+                    voice,
+                    when (voice) {
+                        HelperLink.State.MISSING -> "не установлен, говорит голос телефона"
+                        HelperLink.State.CONNECTING -> "подключаюсь…"
+                        HelperLink.State.LIMITED -> "установлен, но русский голос в нём не скачан"
+                        HelperLink.State.CONNECTED -> "говорит за Тамаду"
+                    }
+                ),
+                skazLendsMusic = false
+            )
+        }
+        if (voice != HelperLink.State.CONNECTED && voice != HelperLink.State.LIMITED) return
+        skazJob = viewModelScope.launch {
+            val lends = skazBridge.info()?.lendsMusic == true
+            _uiState.update {
+                it.copy(
+                    skazLendsMusic = lends,
+                    skaz = it.skaz.copy(detailRu = it.skaz.detailRu + if (lends) ", даёт музыку и звуки" else ". Музыка и звуки появятся после его обновления"),
+                    // Nobody has chosen a player yet, and this one is at hand.
+                    cloudMusicService = if (lends && it.cloudMusicService == CloudMusicService.NONE && !musicPrefs.contains("service")) {
+                        CloudMusicService.SKAZ
+                    } else {
+                        it.cloudMusicService
+                    }
+                )
+            }
+            hostVoice.describeVoices(skazBridge.voices())
+            if (lends) skazBridge.borrowSounds()
+        }
+    }
+
+    private fun showVoices(voices: List<SkazVoice>) {
+        _uiState.update {
+            it.copy(
+                skazVoices = voices,
+                hostVoice = hostVoice.voiceOf(ru.tamada.ipc.IpcConstants.Voices.TAMADA),
+                dedMorozVoice = hostVoice.voiceOf(ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ)
+            )
+        }
+    }
+
+    fun selectVoice(personaId: String, voiceName: String) {
+        hostVoice.setVoice(personaId, voiceName)
+        showVoices(_uiState.value.skazVoices)
+        if (isGuestSpeaking()) return
+        hostVoice.stop()
+        hostVoice.speak(
+            if (personaId == ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ) "Здравствуйте, ребятишки! Дед Мороз уже в пути." else "Добрый вечер, друзья! Сегодня веду я.",
+            personaId
+        )
+    }
+
+    private fun findRaya() {
+        if (rayaJob?.isActive == true) return
+        if (!HelperApp.RAYA.isInstalled(appContext)) {
+            _uiState.update { it.copy(raya = HelperLink(detailRu = "не установлена"), rayaHasAi = false, rayaTranslates = false) }
+            return
+        }
+        rayaJob = viewModelScope.launch {
+            if (!_uiState.value.raya.isInstalled) _uiState.update { it.copy(raya = HelperLink(HelperLink.State.CONNECTING, "подключаюсь…")) }
+            val info = rayaBridge.info()
+            _uiState.update {
+                it.copy(
+                    raya = when {
+                        info == null -> HelperLink(HelperLink.State.LIMITED, "установлена, но эту версию нужно обновить")
+                        info.aiRu.isBlank() -> HelperLink(HelperLink.State.CONNECTED, "передаёт команды голосом. ИИ в ней не настроен")
+                        else -> HelperLink(HelperLink.State.CONNECTED, "передаёт команды голосом, отвечает её ИИ: ${info.aiRu}")
+                    },
+                    rayaHasAi = info?.aiRu?.isNotBlank() == true,
+                    rayaTranslates = info?.translates == true
+                )
+            }
+            if (info != null && _uiState.value.isLive) holdRaya()
+        }
+    }
+
+    /** During a party the microphone is Tamada's; Raya still comes when she is touched or her button is pressed. */
+    private fun holdRaya(nowMs: Long = System.currentTimeMillis()) {
+        rayaHeldAtMs = nowMs
+        rayaBridge.holdMicrophone(true)
+    }
+
+    private inner class PhrasesFromRaya : PartyCommands.Host {
+        override val isLive get() = _uiState.value.isLive
+
+        override fun onPhrase(text: String, isNamed: Boolean): PartyCommands.Outcome {
+            val phrase = VoiceIntents.withoutWakeWord(text)
+            val command = VoiceIntents.hostCommand(phrase)
+            if (command == HostCommand.START && isNamed && !isLive && !isOnScreen) return PartyCommands.startWhenShown()
+            if (command != null && (isNamed || isLive)) return PartyCommands.Outcome(true, obey(command))
+            if (!isNamed && !isLive) return PartyCommands.Outcome(false)
+            val floor = _uiState.value.floorState
+            if (floor == FloorState.Idle) {
+                if (handleVoiceGameCommand(phrase)) return PartyCommands.Outcome(true)
+                if (!isNamed) return PartyCommands.Outcome(false)
+                replyToSpeech(phrase, null)
+                return PartyCommands.Outcome(true)
+            }
+            if (!isNamed) return PartyCommands.Outcome(false)
+            handleInteractiveTranscript(phrase, null, calledByName = true)
+            return PartyCommands.Outcome(true)
+        }
+    }
+
+    /** @return what Raya says; empty when the host itself is heard */
+    private fun obey(command: HostCommand): String {
+        if (isGuestSpeaking() && command in setOf(
+                HostCommand.TOAST, HostCommand.OPEN_FLOOR, HostCommand.ADULT_GAME, HostCommand.KIDS_GAME, HostCommand.GIFTS, HostCommand.DANCE
+            )
+        ) return "Сейчас говорит гость."
+        when (command) {
+            HostCommand.START -> if (isLive()) return "Вечер уже идёт." else startParty()
+            HostCommand.STOP -> if (isLive()) stopParty().also { return "Вечер закончен." } else return "Вечер ещё не начат."
+            HostCommand.TOAST -> triggerAction(PartyDirector.ActionType.TOAST)
+            HostCommand.OPEN_FLOOR -> askOpenFloor()
+            HostCommand.ADULT_GAME -> triggerAction(PartyDirector.ActionType.GAME_ADULT)
+            HostCommand.KIDS_GAME -> triggerAction(PartyDirector.ActionType.GAME_KIDS)
+            HostCommand.GIFTS -> triggerAction(PartyDirector.ActionType.GIFT_TIME)
+            HostCommand.DANCE -> startDanceBreak()
+            HostCommand.MUSIC_ON -> if (!_uiState.value.isMusicPlaying) {
+                toggleBackgroundMusic()
+                if (!hasMusicSource()) return "Тамаде нечем играть музыку."
+            }
+            HostCommand.MUSIC_OFF -> stopMusic()
+            HostCommand.SILENCE -> interruptHostNow()
+        }
+        return ""
+    }
+
+    private fun isLive() = _uiState.value.isLive
 
     private fun isSoloEvening(state: TamadaUiState = _uiState.value): Boolean = state.plan.isSolo
 
@@ -473,8 +595,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         temperature: Double = 0.85
     ): String? {
         val cfg = _uiState.value.llmConfig
-        return when (cfg.provider) {
-            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(system, user, maxTokens)
+        val reply = when (cfg.provider) {
+            LlmProviderType.RAYA_LOCAL -> null
             LlmProviderType.CHATGPT_SUBSCRIPTION ->
                 (chatGptSubClient.generate(cfg.model, system, user, effort) as? LlmResult.Success)?.text
             else -> (openAiClient.generate(
@@ -485,7 +607,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 temperature = temperature
             ) as? LlmResult.Success)?.text
         }
+        // Chosen or not, Raya's AI is better than none.
+        return reply ?: askRaya(system, user, maxTokens)
     }
+
+    private suspend fun askRaya(system: String, user: String, maxTokens: Int = 180): String? =
+        if (_uiState.value.rayaHasAi) rayaBridge.generateReply(system, user, maxTokens) else null
 
     private fun handleInteractiveTranscript(rawText: String, detectedSpeaker: String?, calledByName: Boolean) {
         when (val floor = _uiState.value.floorState) {
@@ -557,7 +684,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun interruptHostNow() {
         hostLineJob?.cancel()
-        skazClient.stop()
+        hostVoice.stop()
     }
 
     fun askOpenFloor() {
@@ -664,12 +791,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val isChild = speaking.isChildPoem
 
         if (isChild) {
-            skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME, 0.95f)
-            skazClient.playSfxByQuery("happy kids applause magic chime celebration", 0.9f)
+            sfx.play(ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME, 0.95f)
         } else {
-            // Instant festive accompaniment via Skaz free sound library: clinking glasses + applause/laughter!
-            skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
-            skazClient.playSfxByQuery("clinking wine glasses cheers applause laughter", 0.9f)
+            sfx.play(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
         }
         _uiState.update { state ->
             state.copy(
@@ -727,9 +851,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun triggerSoundEffect(sfxId: String, libraryQuery: String, displayLabel: String) {
-        skazClient.playSfx(sfxId, 0.95f)
-        skazClient.playSfxByQuery(libraryQuery, 0.9f)
+    fun triggerSoundEffect(sfxId: String, displayLabel: String) {
+        sfx.play(sfxId, 0.95f)
         val item = HostFeedItem(
             voiceId = "sfx",
             preSfxId = sfxId,
@@ -765,41 +888,49 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private fun startMoodMusic(mood: String, volume: Float): Boolean {
         stopMusic()
         musicTargetVolume = volume
-        val st = _uiState.value
-        return when {
-            st.skazState == IpcConnectionState.CONNECTED -> {
-                skazClient.playBackgroundMusic(mood, volume)
-                _uiState.update { it.copy(isMusicPlaying = true) }
-                applyMusicVolume()
-                true
+        if (!hasMusicSource()) {
+            _uiState.update {
+                it.copy(extrasStatus = "🎵 Нет источника фоновой музыки: установите Skaz или укажите Plex в ⚙️ Настройках")
             }
-            st.plexServerUrl.isNotBlank() && st.plexToken.isNotBlank() -> {
-                playPlexMood(mood)
-                true
-            }
-            else -> {
-                _uiState.update {
-                    it.copy(extrasStatus = "🎵 Нет источника фоновой музыки: установите Skaz или укажите Plex в ⚙️ Настройках")
+            return false
+        }
+        playMood(mood)
+        return true
+    }
+
+    private fun hasPlex(st: TamadaUiState = _uiState.value) = st.plexServerUrl.isNotBlank() && st.plexToken.isNotBlank()
+
+    private fun hasMusicSource(st: TamadaUiState = _uiState.value) = st.skazLendsMusic || hasPlex(st)
+
+    /** The owner's own library goes first when it was chosen for the party; what is silent gives way to the other. */
+    private fun playMood(mood: String) {
+        backgroundMood = mood
+        viewModelScope.launch {
+            val st = _uiState.value
+            val sources = listOfNotNull(
+                CloudMusicService.SKAZ.takeIf { st.skazLendsMusic },
+                CloudMusicService.PLEX.takeIf { hasPlex(st) }
+            ).sortedByDescending { it == st.cloudMusicService }
+            val problems = mutableListOf<String>()
+            for (source in sources) {
+                val res = if (source == CloudMusicService.SKAZ) playSkaz(mood) else playPlex(mood)
+                if (res.cancelled) return@launch
+                if (res.started) {
+                    _uiState.update { it.copy(isMusicPlaying = true, extrasStatus = "${source.labelRu} играет: ${res.trackTitle}") }
+                    applyMusicVolume()
+                    return@launch
                 }
-                false
+                problems += "${source.labelRu}: ${res.errorMessage}"
             }
+            _uiState.update { it.copy(isMusicPlaying = false, extrasStatus = "⚠️ " + problems.joinToString("; ")) }
         }
     }
 
-    private fun playPlexMood(mood: String) {
-        plexMood = mood
-        viewModelScope.launch {
-            val res = playPlex(mood)
-            if (res.cancelled) return@launch
-            _uiState.update {
-                it.copy(
-                    isMusicPlaying = res.started,
-                    extrasStatus = if (res.started) "🟠 Plex играет в фоне: ${res.trackTitle}" else "⚠️ Plex: ${res.errorMessage}"
-                )
-            }
-            applyMusicVolume()
-        }
-    }
+    private suspend fun playSkaz(mood: String): PlexPlayResult =
+        cloudMusic.playLentInBackground(currentMusicLevel()) { skazBridge.music(mood, skazMusicTurn++) }
+
+    private fun currentMusicLevel(st: TamadaUiState = _uiState.value) =
+        MusicVolume.effective(musicTargetVolume, st.isSpeaking, isGuestSpeaking() || st.dictation != null)
 
     private suspend fun playPlex(query: String): PlexPlayResult {
         val st = _uiState.value
@@ -807,14 +938,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             serverUrl = st.plexServerUrl,
             token = st.plexToken,
             query = query,
-            volume = MusicVolume.effective(musicTargetVolume, st.isSpeaking, isGuestSpeaking() || st.dictation != null)
+            volume = currentMusicLevel(st)
         )
     }
 
     private fun stopMusic() {
         danceStartedAtMs = 0L
-        plexMood = null
-        skazClient.stopBackgroundMusic()
+        backgroundMood = null
         cloudMusic.stopPlexBackground()
         if (externalPlayerActive) cloudMusic.pauseExternalCloudPlayer()
         externalPlayerActive = false
@@ -824,9 +954,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private fun applyMusicVolume() {
         val st = _uiState.value
         if (!st.isMusicPlaying) return
-        val level = MusicVolume.effective(musicTargetVolume, st.isSpeaking, isGuestSpeaking() || st.dictation != null)
-        skazClient.setBackgroundMusicVolume(level)
-        cloudMusic.setPlexBackgroundVolume(level)
+        cloudMusic.setPlexBackgroundVolume(currentMusicLevel(st))
     }
 
     private fun availableCards(category: GameCategory?): List<GameCard> {
@@ -1368,6 +1496,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val fmt = langs.joinToString(" / ") { "[${it.code.uppercase()}] перевод на ${it.promptName}" }
         val sys = "Ты синхронный переводчик ведущего вечеринки. Верни переданный текст на всех языках компании в одну строку строго в формате: $fmt. Без лишних пояснений."
         return askLlm(sys, text, maxTokens = (160 + text.length * langs.size).coerceAtMost(2000), temperature = 0.3)
+            ?: translateOffline(text, langs)
     }
 
     fun generateAiGameRound() {
@@ -1423,34 +1552,44 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Without any AI Raya's translator still works, and without the internet too. All languages or nothing: half a table must not be left out. */
+    private suspend fun translateOffline(text: String, langs: List<PartyLanguage>): String? {
+        if (!_uiState.value.rayaTranslates) return null
+        return langs.map { lang ->
+            val said = if (lang == PartyLanguage.RU) text else rayaBridge.translate(text, lang.code) ?: return null
+            "[${lang.code.uppercase()}] $said"
+        }.joinToString(" / ")
+    }
+
     fun rollDice(count: Int = 1) {
         val n = count.coerceIn(1, 2)
-        skazClient.playSfxByQuery("rolling dice on wooden table", 0.9f)
         val dice = List(n) { fairRandom.nextInt(6) + 1 }
         val result = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.rolled(it, dice) }
         _uiState.update { it.copy(lastRoll = result) }
         speakAndLog(
             text = result,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            preSfxId = soundOr(ru.tamada.ipc.IpcConstants.Sfx.DICE),
             postSfxId = null,
             source = "Честный бросок"
         )
     }
 
     fun flipCoin() {
-        skazClient.playSfxByQuery("coin flip spin metallic", 0.9f)
         val heads = fairRandom.nextBoolean()
         val result = PolyglotPhrases.inEach(languagesInPlay()) { PolyglotPhrases.coin(it, heads) }
         _uiState.update { it.copy(lastRoll = result) }
         speakAndLog(
             text = result,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL,
+            preSfxId = soundOr(ru.tamada.ipc.IpcConstants.Sfx.COIN),
             postSfxId = null,
             source = "Монетка"
         )
     }
+
+    private fun soundOr(sfxId: String, otherwise: String = ru.tamada.ipc.IpcConstants.Sfx.DRUMROLL) =
+        if (sfx.has(sfxId)) sfxId else otherwise
 
     /**
      * Handles voice commands & spoken game answers (both from Raya STT and the Games mic button).
@@ -2464,12 +2603,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 val voiceFile = File(samplesDir, "${guest.id}_voice.ogg")
                 val dl = telegramClient.downloadFile(token, upd.voiceFileId, voiceFile)
                 if (dl.isSuccess) {
-                    val uri = FileProvider.getUriForFile(
-                        appContext,
-                        "${appContext.packageName}.fileprovider",
-                        voiceFile
-                    )
-                    rayaClient.enrollSpeaker(guest.id, guest.name, uri.toString())
                     _uiState.update { st ->
                         st.copy(
                             guests = st.guests.map { g ->
@@ -2644,11 +2777,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun updateTableMenuText(text: String) {
         _uiState.update { it.copy(plan = it.plan.copy(tableMenuText = text)) }
         persistActiveEvent()
-    }
-
-    fun reconnectIpc() {
-        skazClient.connect()
-        rayaClient.connect()
     }
 
     fun checkForAppUpdate() {
@@ -2862,11 +2990,16 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isTestingLlm = true, llmTestStatus = "Проверка связи...") }
             val status = when (cfg.provider) {
                 LlmProviderType.RAYA_LOCAL -> {
-                    val reply = rayaClient.generateReply(
-                        systemPrompt = "Ты домашний Тамада.",
-                        userPrompt = "Ответь одной короткой фразой: проверка связи."
-                    )
-                    if (reply != null) "✅ Рая ответила: $reply" else "⚠️ Сервис Раи не подключён (будет локальный фоллбэк)"
+                    val raya = rayaBridge.info()
+                    val reply = raya?.takeIf { it.aiRu.isNotBlank() }?.let {
+                        rayaBridge.generateReply("Ты домашний Тамада.", "Ответь одной короткой фразой: проверка связи.")
+                    }
+                    when {
+                        reply != null -> "✅ Рая ответила: $reply"
+                        raya == null -> "⚠️ Рая не установлена или старой версии"
+                        raya.aiRu.isBlank() -> "⚠️ В Рае не выбран ИИ: откройте её настройки"
+                        else -> "⚠️ ИИ в Рае не ответил: проверьте интернет и ключ в её настройках"
+                    }
                 }
                 LlmProviderType.CHATGPT_SUBSCRIPTION -> {
                     when (val res = chatGptSubClient.generate(
@@ -2968,8 +3101,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Enrolls a guest on arrival: records a 10-second voice sample and hands its URI to Raya
-     * for local speaker embedding extraction.
+     * Adds a guest on arrival together with a 10-second sample of their voice, which stays on the phone.
      */
     fun recordAndAddGuest(
         name: String,
@@ -3027,18 +3159,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isRecordingSample = false, recordingSecondsLeft = 0) }
             }
 
-            var enrolledInRaya = false
-            if (recorded && audioFile.exists()) {
-                val uri = FileProvider.getUriForFile(
-                    appContext,
-                    "${appContext.packageName}.fileprovider",
-                    audioFile
-                )
-                enrolledInRaya = rayaClient.enrollSpeaker(guest.id, guest.name, uri.toString())
-            }
-
             val finalGuest = guest.copy(
-                voiceEnrolled = enrolledInRaya || recorded,
+                voiceEnrolled = recorded,
                 voiceSamplePath = if (recorded) audioFile.absolutePath else null
             )
             if (!recorded) {
@@ -3713,7 +3835,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         lastHostSpeechAtMs = now
         lastToastAtMs = now
         director.startNewParty()
-        skazClient.latinLanguageTag = _uiState.value.plan.scenario.languages
+        hostVoice.latinLanguageTag = _uiState.value.plan.scenario.languages
             .firstOrNull { it != PartyLanguage.RU }?.bcp47 ?: "en-US"
         val (addr, btOk) = startHostRemoteServers()
         _uiState.update {
@@ -3727,8 +3849,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 hostBluetoothActive = btOk
             )
         }
-        val primaryLang = _uiState.value.plan.scenario.languages.firstOrNull()?.code ?: "ru"
-        rayaClient.startListening(ru.tamada.ipc.RayaListenConfig(language = primaryLang))
+        holdRaya(now)
         ensureTelegramBotPollingIfConfigured()
         startRoomAnalyzer()
         PartyService.start(appContext)
@@ -3763,18 +3884,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             scope = viewModelScope,
             onMetrics = { audio ->
                 _uiState.update { st ->
-                    val useLocalAudio = st.rayaState != IpcConnectionState.CONNECTED
                     st.copy(
                         localAudio = audio,
-                        observation = if (useLocalAudio) {
-                            st.observation.copy(
-                                silenceSeconds = audio.silenceSeconds,
-                                roomEnergyDb = audio.roomEnergyDb,
-                                audioVibeLabel = audio.atmosphereLabel
-                            )
-                        } else {
-                            st.observation
-                        }
+                        observation = st.observation.copy(
+                            silenceSeconds = audio.silenceSeconds,
+                            roomEnergyDb = audio.roomEnergyDb,
+                            audioVibeLabel = audio.atmosphereLabel
+                        )
                     )
                 }
                 // Adaptive room-noise auto-volume
@@ -3787,7 +3903,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             },
             onBargeIn = {
                 // Guest started talking over Tamada -> stop speaking immediately without resisting
-                skazClient.stop()
+                hostVoice.stop()
             }
         )
     }
@@ -3805,6 +3921,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         checkAndFireClockReminders()
         checkMusicApprovalTimeouts()
         checkDanceTimeLimit()
+        if (nowMs - rayaHeldAtMs >= RayaBridge.HOLD_AGAIN_MS) holdRaya(nowMs)
 
         val state = _uiState.value
         // A voice engine that never reported the end of a line must not silence the host for good.
@@ -3831,9 +3948,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         remoteServer.stop()
         bluetoothServer.stop()
         localAudioAnalyzer.stop()
-        rayaClient.stopListening()
+        rayaBridge.holdMicrophone(false)
         stopMusic()
-        skazClient.stop()
+        hostVoice.stop()
         _uiState.update {
             it.copy(
                 isLive = false,
@@ -3879,8 +3996,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         applyMusicVolume()
         dictationJob = viewModelScope.launch {
             // The host must not answer its own question.
-            skazClient.stop()
-            letRayaListen()
+            hostVoice.stop()
             val said = try {
                 localAudioAnalyzer.stopAndRelease()
                 Result.success(
@@ -3899,8 +4015,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(dictation = null) }
                 applyMusicVolume()
                 if (_uiState.value.isLive) startRoomAnalyzer()
-                letRayaListen()
-                releaseSpeechModelWhenIdle()
+                    releaseSpeechModelWhenIdle()
             }
             said.onSuccess { text ->
                 if (text.isNotBlank()) onText(text) else toast("Ничего не услышал. Нажмите и скажите ещё раз.")
@@ -4020,13 +4135,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 "Переключили камеру"
             }
             "sfx" -> when (value) {
-                "glass_clink" -> "clinking wine glasses cheers" to "Звон бокалов"
-                "applause" -> "warm crowd applause" to "Аплодисменты"
-                "laughter" -> "friendly party laughter" to "Смех"
-                "drumroll" -> "short drumroll fanfare" to "Барабанная дробь"
+                "glass_clink" -> "Звон бокалов"
+                "applause" -> "Аплодисменты"
+                "laughter" -> "Смех"
+                "drumroll" -> "Барабанная дробь"
                 else -> null
-            }?.let { (query, label) ->
-                triggerSoundEffect(value, query, label)
+            }?.let { label ->
+                triggerSoundEffect(value, label)
                 "Звук: $label"
             } ?: "Неизвестный звук: $value"
             else -> "Неизвестная команда: $action"
@@ -4101,26 +4216,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     source = "${llmRes.providerLabel} (${cfg.model.ifBlank { cfg.provider.defaultModel }})"
                 }
                 is LlmResult.Error -> {
-                    // Graceful fallback to Raya local LLM if cloud fails / offline
-                    val rayaFallback = rayaClient.generateReply(
-                        systemPrompt = decision.llmSystemPrompt,
-                        userPrompt = decision.llmUserPrompt
-                    )
-                    if (rayaFallback != null) {
-                        line = rayaFallback
-                        source = "Raya LLM (фоллбэк)"
-                    }
+                    Log.i(TAG, "${llmRes.message}; asking Raya")
                 }
             }
-        } else {
-            val rayaReply = rayaClient.generateReply(
-                systemPrompt = decision.llmSystemPrompt,
-                userPrompt = decision.llmUserPrompt
-            )
-            if (rayaReply != null) {
-                line = rayaReply
-                source = "Raya LLM"
-            }
+        }
+        if (line == null) {
+            line = askRaya(decision.llmSystemPrompt, decision.llmUserPrompt)?.also { source = "ИИ Раи" }
         }
 
         val finalLine = line ?: decision.fallbackLine
@@ -4152,7 +4253,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         lastHostSpeechAtMs = System.currentTimeMillis()
         hostSpeechStartedAtMs = lastHostSpeechAtMs
-        val hasVoice = skazClient.speak(
+        val hasVoice = hostVoice.speak(
             text = text,
             voiceId = voiceId,
             preSfxId = preSfxId,
@@ -4174,6 +4275,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        if (PartyCommands.host === phrasesFromRaya) PartyCommands.host = null
         PartyService.stop()
         onDeviceSpeech.close()
         partyTickerJob?.cancel()
@@ -4184,8 +4286,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         localAudioAnalyzer.stop()
         cloudMusic.stopPlexBackground()
         runCatching { mediaRecorder?.release() }
-        rayaClient.disconnect()
-        skazClient.disconnect()
+        if (_uiState.value.isLive) rayaBridge.holdMicrophone(false)
+        hostVoice.disconnect()
     }
 
     private companion object {
