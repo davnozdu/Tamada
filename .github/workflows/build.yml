@@ -1,0 +1,37 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: '8.14.5' }
+      - name: Key for signing, if the repository has it
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "no key: the APK is only built, not kept"; exit 0; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tamada.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=tamada\nkeyPassword=%s\n' "$RUNNER_TEMP/tamada.jks" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > keystore.properties
+          echo "SIGNED=1" >> "$GITHUB_ENV"
+      - run: gradle testDebugUnitTest assembleRelease --stacktrace
+      - name: Signed by Tamada's own key
+        if: env.SIGNED == '1'
+        run: |
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -q 9ceead6d879658a768c4dbe3d6fc7c95432feedf82e2683953a1c672c2557a27
+      # Signed by another key it would be a stranger to Skaz and Raya, and no update for the phone.
+      - if: env.SIGNED == '1'
+        uses: actions/upload-artifact@v4
+        with: { name: tamada-apk, path: app/build/outputs/apk/release/app-release.apk, retention-days: 14 }

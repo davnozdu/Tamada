@@ -69,13 +69,25 @@ object VoiceIntents {
     private val offVerbs = setOf("выключи", "выключай", "останови", "убери", "заглуши", "отключи")
     private val announceVerbs = setOf("объяви", "объявляй", "скажи", "произнеси", "предложи", "устрой", "проведи", "давай", "сделай", "запусти", "начни")
 
+    /** «Скажи Тамаде, пусть начнёт вечер», «попроси Тамаду включить музыку»: the verb of a retold order is not in its usual form. */
+    private val retoldVerbs = mapOf(
+        "начать" to "начни", "начнет" to "начни", "начинает" to "начинай", "открыть" to "открой", "откроет" to "открой",
+        "закрыть" to "закрой", "закроет" to "закрой", "провести" to "проведи", "проведет" to "проведи", "поставить" to "поставь",
+        "поставит" to "поставь", "сыграть" to "сыграй", "сыграет" to "сыграй", "сказать" to "скажи", "скажет" to "скажи",
+        "сделать" to "сделай", "сделает" to "сделай", "убрать" to "убери", "уберет" to "убери", "помолчать" to "помолчи", "помолчит" to "помолчи"
+    )
+
+    private fun asOrder(verb: String) = retoldVerbs[verb]
+        ?: listOf(verb.removeSuffix("ть"), verb.removeSuffix("т")).firstOrNull { it in beginVerbs || it in endVerbs || it in onVerbs || it in offVerbs || it in announceVerbs }
+        ?: verb
+
     /** An order is short and begins with its verb: «объяви тост», «включи музыку». A talk about a toast is not one. */
     fun hostCommand(raw: String): HostCommand? {
         val w = spokenWords(raw).dropWhile { it == "ну" || it == "а" || it == "и" || it == "давай" || it == "пожалуйста" }
             .filterNot { it == "пожалуйста" || it == "нам" || it == "нашу" || it == "наш" }
         if (w.isEmpty() || w.size > 4 || "не" in w) return null
         fun has(vararg stems: String) = w.any { word -> stems.any { word.startsWith(it) } }
-        val verb = w.first()
+        val verb = asOrder(w.first())
         val isBare = w.size == 1
         return when {
             (verb in setOf("помолчи", "замолчи", "тихо", "тише", "молчи", "хватит") && w.size <= 2) -> HostCommand.SILENCE

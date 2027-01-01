@@ -93,6 +93,8 @@ class VoiceIntentsTest {
             "включи музыку" to HostCommand.MUSIC_ON, "выключи музыку" to HostCommand.MUSIC_OFF, "останови музыку" to HostCommand.MUSIC_OFF,
             "объяви танцы" to HostCommand.DANCE, "давай танцы" to HostCommand.DANCE,
             "проведи игру" to HostCommand.ADULT_GAME, "устрой детскую игру" to HostCommand.KIDS_GAME, "проведи игру для детей" to HostCommand.KIDS_GAME,
+            "объявит тост" to HostCommand.TOAST, "включить музыку" to HostCommand.MUSIC_ON, "выключит музыку" to HostCommand.MUSIC_OFF,
+            "начнёт вечер" to HostCommand.START, "закончить вечер" to HostCommand.STOP, "провести детскую игру" to HostCommand.KIDS_GAME,
             "объяви подарки" to HostCommand.GIFTS, "помолчи" to HostCommand.SILENCE, "спроси кто хочет слово" to HostCommand.OPEN_FLOOR
         )
         orders.forEach { (said, command) -> assertEquals(said, command, VoiceIntents.hostCommand(said)) }
