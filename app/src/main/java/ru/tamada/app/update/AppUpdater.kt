@@ -3,7 +3,6 @@ package ru.tamada.app.update
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +29,8 @@ sealed interface UpdateCheckResult {
     data class UpToDate(val currentVersion: String) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
 }
+
+enum class InstallStep { INSTALLER_OPENED, PERMISSION_REQUESTED }
 
 /**
  * Self-contained GitHub Releases auto-updater for Tamada APK.
@@ -107,7 +108,7 @@ class AppUpdater(
     suspend fun downloadAndInstall(
         apkUrl: String,
         onProgress: (Int) -> Unit = {}
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<InstallStep> = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -120,11 +121,13 @@ class AppUpdater(
                 setRequestProperty("User-Agent", "Tamada-Android/${BuildConfig.VERSION_NAME}")
             }
 
+            val code = conn.responseCode
+            if (code !in 200..299) error("GitHub HTTP $code")
             val totalBytes = conn.contentLengthLong
+            var downloaded = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
                     val buffer = ByteArray(8192)
-                    var downloaded = 0L
                     var read: Int
                     while (input.read(buffer).also { read = it } != -1) {
                         output.write(buffer, 0, read)
@@ -136,10 +139,9 @@ class AppUpdater(
                 }
             }
 
-            withContext(Dispatchers.Main) {
-                launchInstaller(apkFile)
-            }
-            Result.success(Unit)
+            if (totalBytes > 0 && downloaded != totalBytes) error("файл скачан не полностью, попробуйте ещё раз")
+
+            Result.success(withContext(Dispatchers.Main) { launchInstaller(apkFile) })
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -147,16 +149,14 @@ class AppUpdater(
         }
     }
 
-    private fun launchInstaller(apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+    private fun launchInstaller(apkFile: File): InstallStep {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settingsIntent)
-            return
+            return InstallStep.PERMISSION_REQUESTED
         }
 
         val uri = FileProvider.getUriForFile(
@@ -170,6 +170,7 @@ class AppUpdater(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(installIntent)
+        return InstallStep.INSTALLER_OPENED
     }
 
     private fun isNewerVersion(remote: String, local: String): Boolean {

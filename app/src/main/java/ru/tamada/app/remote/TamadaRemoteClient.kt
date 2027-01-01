@@ -47,7 +47,7 @@ class TamadaRemoteClient(private val context: Context) {
                             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                                 @Suppress("DEPRECATION")
                                 val host = serviceInfo.host?.hostAddress ?: return
-                                onHostFound("$host:${serviceInfo.port}")
+                                onHostFound(formatHostPort(host, serviceInfo.port))
                             }
                         })
                     }
@@ -140,18 +140,24 @@ class TamadaRemoteClient(private val context: Context) {
         }
     }
 
-    private fun normalizeBase(input: String): String {
-        val trimmed = input.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ""
-        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "http://$trimmed"
+    companion object {
+        /** IPv6 literals need brackets in a URL; the scope id ("%wlan0") is not part of it. */
+        internal fun formatHostPort(host: String, port: Int): String {
+            val bare = host.substringBefore('%')
+            return if (bare.contains(':')) "[$bare]:$port" else "$bare:$port"
         }
-        return if (withScheme.substringAfter("://").contains(":")) {
-            withScheme
-        } else {
-            "$withScheme:${TamadaRemoteServer.DEFAULT_PORT}"
+
+        internal fun normalizeBase(input: String): String {
+            val trimmed = input.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "http://$trimmed"
+            }
+            // Look for the port after the closing bracket so "[fe80::1]" still gets the default one.
+            val hasPort = withScheme.substringAfter("://").substringAfterLast(']').contains(":")
+            return if (hasPort) withScheme else "$withScheme:${TamadaRemoteServer.DEFAULT_PORT}"
         }
     }
 }

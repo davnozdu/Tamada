@@ -4,8 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.IBinder
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +33,9 @@ import java.util.concurrent.ConcurrentHashMap
 class RayaIpcClient(private val context: Context) {
 
     private var rayaService: IRayaService? = null
+    private var rayaPackage: String? = null
     private var isBound = false
+    private var listenConfig = RayaListenConfig()
 
     private val pendingLlmRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
@@ -93,13 +97,28 @@ class RayaIpcClient(private val context: Context) {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            rayaService = null
-            _connectionState.value = IpcConnectionState.FALLBACK
+            onRayaLost()
             Log.w(TAG, "Disconnected from Raya AIDL service")
+        }
+
+        override fun onNullBinding(name: ComponentName?) = onRayaLost()
+
+        // Raya was updated or reinstalled: this binding never comes back by itself.
+        override fun onBindingDied(name: ComponentName?) {
+            onRayaLost()
+            connect()
         }
     }
 
+    private fun onRayaLost() {
+        rayaService = null
+        pendingLlmRequests.values.forEach { it.complete(null) }
+        pendingLlmRequests.clear()
+        _connectionState.value = IpcConnectionState.FALLBACK
+    }
+
     fun connect() {
+        unbind()
         val intent = Intent(IpcConstants.ACTION_RAYA_SERVICE)
         val resolveInfo = context.packageManager.resolveService(intent, 0)
         if (resolveInfo == null) {
@@ -108,6 +127,7 @@ class RayaIpcClient(private val context: Context) {
             return
         }
 
+        rayaPackage = resolveInfo.serviceInfo.packageName
         intent.component = ComponentName(
             resolveInfo.serviceInfo.packageName,
             resolveInfo.serviceInfo.name
@@ -116,6 +136,7 @@ class RayaIpcClient(private val context: Context) {
         try {
             isBound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
             if (!isBound) {
+                runCatching { context.unbindService(serviceConnection) }
                 _connectionState.value = IpcConnectionState.FALLBACK
             }
         } catch (e: SecurityException) {
@@ -124,7 +145,9 @@ class RayaIpcClient(private val context: Context) {
         }
     }
 
-    fun startListening(config: RayaListenConfig = RayaListenConfig()) {
+    /** Resuming after the host's own speech keeps the language the party was started with. */
+    fun startListening(config: RayaListenConfig = listenConfig) {
+        listenConfig = config
         runCatching { rayaService?.startListening(config.toJson()) }
     }
 
@@ -135,6 +158,11 @@ class RayaIpcClient(private val context: Context) {
     fun enrollSpeaker(guestId: String, guestName: String, audioUriOrPath: String): Boolean {
         val remote = rayaService ?: return false
         return runCatching {
+            // The FileProvider is not exported: without this grant Raya can't open the sample.
+            val target = rayaPackage
+            if (target != null && audioUriOrPath.startsWith("content://")) {
+                context.grantUriPermission(target, Uri.parse(audioUriOrPath), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             remote.enrollSpeaker(guestId, guestName, audioUriOrPath)
             true
         }.getOrDefault(false)
@@ -147,7 +175,8 @@ class RayaIpcClient(private val context: Context) {
     suspend fun generateReply(
         systemPrompt: String,
         userPrompt: String,
-        timeoutMs: Long = 12_000L
+        maxTokens: Int = 180,
+        timeoutMs: Long = 12_000L + maxOf(0, maxTokens - 180) * 60L
     ): String? {
         val remote = rayaService ?: return null
         val requestId = UUID.randomUUID().toString()
@@ -157,12 +186,15 @@ class RayaIpcClient(private val context: Context) {
         val request = RayaLlmRequest(
             requestId = requestId,
             systemPrompt = systemPrompt,
-            userPrompt = userPrompt
+            userPrompt = userPrompt,
+            maxTokens = maxTokens
         )
 
         return try {
             remote.generateReply(request.toJson())
             withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Raya generateReply failed", e)
             null
@@ -171,7 +203,9 @@ class RayaIpcClient(private val context: Context) {
         }
     }
 
-    fun disconnect() {
+    fun disconnect() = unbind()
+
+    private fun unbind() {
         runCatching { rayaService?.unregisterCallback(rayaCallback) }
         if (isBound) {
             runCatching { context.unbindService(serviceConnection) }

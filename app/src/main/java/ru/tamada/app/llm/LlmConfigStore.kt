@@ -10,20 +10,27 @@ class LlmConfigStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("tamada_llm_config", Context.MODE_PRIVATE)
 
+    init {
+        moveSharedFieldsToTheirProvider()
+    }
+
     fun load(): LlmConfig {
-        val providerName = prefs.getString(KEY_PROVIDER, LlmProviderType.OPENAI_CHATGPT.name)
-        val provider = runCatching { LlmProviderType.valueOf(providerName ?: "") }
-            .getOrDefault(LlmProviderType.OPENAI_CHATGPT)
+        val provider = prefs.getString(KEY_PROVIDER, null)
+            ?.let { name -> runCatching { LlmProviderType.valueOf(name) }.getOrNull() }
+            ?: LlmProviderType.OPENAI_CHATGPT
+        return load(provider)
+    }
 
-        val effortName = prefs.getString(KEY_REASONING_EFFORT, ReasoningEffort.NONE.name)
-        val effort = runCatching { ReasoningEffort.valueOf(effortName ?: "") }
-            .getOrDefault(ReasoningEffort.NONE)
-
+    /** What was saved for [provider]: each one has its own address, model and key. */
+    fun load(provider: LlmProviderType): LlmConfig {
+        val effort = prefs.getString(KEY_REASONING_EFFORT, null)
+            ?.let { name -> runCatching { ReasoningEffort.valueOf(name) }.getOrNull() }
+            ?: ReasoningEffort.NONE
         return LlmConfig(
             provider = provider,
-            baseUrl = prefs.getString(KEY_BASE_URL, provider.defaultBaseUrl) ?: provider.defaultBaseUrl,
-            model = prefs.getString(KEY_MODEL, provider.defaultModel) ?: provider.defaultModel,
-            apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
+            baseUrl = prefs.getString(provider.key(KEY_BASE_URL), null) ?: provider.defaultBaseUrl,
+            model = prefs.getString(provider.key(KEY_MODEL), null)?.takeIf { it !in RETIRED_DEFAULTS } ?: provider.defaultModel,
+            apiKey = prefs.getString(provider.key(KEY_API_KEY), null).orEmpty(),
             reasoningEffort = effort,
             enableCloudVision = prefs.getBoolean(KEY_ENABLE_VISION, true),
             visionIntervalSeconds = prefs.getInt(KEY_VISION_INTERVAL, 15).coerceIn(10, 60)
@@ -33,16 +40,36 @@ class LlmConfigStore(context: Context) {
     fun save(config: LlmConfig) {
         prefs.edit()
             .putString(KEY_PROVIDER, config.provider.name)
-            .putString(KEY_BASE_URL, config.baseUrl)
-            .putString(KEY_MODEL, config.model)
-            .putString(KEY_API_KEY, config.apiKey)
+            .putString(config.provider.key(KEY_BASE_URL), config.baseUrl)
+            .putString(config.provider.key(KEY_MODEL), config.model)
+            .putString(config.provider.key(KEY_API_KEY), config.apiKey)
             .putString(KEY_REASONING_EFFORT, config.reasoningEffort.name)
             .putBoolean(KEY_ENABLE_VISION, config.enableCloudVision)
             .putInt(KEY_VISION_INTERVAL, config.visionIntervalSeconds)
             .apply()
     }
 
+    private fun LlmProviderType.key(field: String) = "${field}_$name"
+
+    /** Up to 0.30.2 one key was shared by all providers, so OpenAI's key was sent to DeepSeek and the others. */
+    private fun moveSharedFieldsToTheirProvider() {
+        val owner = prefs.getString(KEY_PROVIDER, null)
+            ?.let { name -> runCatching { LlmProviderType.valueOf(name) }.getOrNull() }
+            ?: LlmProviderType.OPENAI_CHATGPT
+        val shared = listOf(KEY_BASE_URL, KEY_MODEL, KEY_API_KEY).filter { prefs.contains(it) }
+        if (shared.isEmpty()) return
+        prefs.edit().apply {
+            shared.forEach { field ->
+                putString(owner.key(field), prefs.getString(field, null))
+                remove(field)
+            }
+        }.apply()
+    }
+
     companion object {
+        /** Defaults of earlier versions that their providers have switched off or are about to (checked 2027-01-01). */
+        private val RETIRED_DEFAULTS = setOf("gpt-4o-mini", "deepseek-chat", "gemini-2.5-flash")
+
         private const val KEY_PROVIDER = "provider"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_MODEL = "model"

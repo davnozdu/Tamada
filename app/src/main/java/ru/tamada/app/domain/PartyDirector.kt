@@ -44,6 +44,25 @@ class PartyDirector {
     }
 
     private var soloInitiativeStep: Int = 0
+    private var toastInviteCounter: Int = 0
+    private val lastToastInvite = mutableMapOf<String, Int>()
+
+    /** Forgets whose turn it was: called when a new party starts. */
+    fun startNewParty() {
+        soloInitiativeStep = 0
+        toastInviteCounter = 0
+        lastToastInvite.clear()
+    }
+
+    /** Whoever was invited longest ago (or never); among them, whoever has toasted least. */
+    fun pickToastGuest(guests: List<Guest>): Guest? {
+        val guest = guests
+            .filter { it.isPresent && !it.isChild && it.likesToasts && it.mood != GuestMood.AWAY }
+            .minWithOrNull(compareBy({ lastToastInvite[it.id] ?: 0 }, { it.toastsCount }))
+            ?: return null
+        lastToastInvite[guest.id] = ++toastInviteCounter
+        return guest
+    }
 
     fun evaluateAutomaticTrigger(
         plan: PartyPlan,
@@ -96,24 +115,28 @@ class PartyDirector {
         if (secondsSinceLastHostSpeech < 50) return null
 
         val activeGuests = guests.filter { it.isPresent }
-        val tiredGuest = activeGuests.firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
+        // Once the pace is already slowed there is nothing more to announce.
+        val tiredGuest = activeGuests
+            .firstOrNull { !it.isChild && it.mood == GuestMood.TIRED }
+            ?.takeIf { plan.pacingMode == PacingMode.NORMAL }
         // Only check in on quiet guests who are present and welcome attention
         val quietGuest = activeGuests.firstOrNull { it.mood == GuestMood.QUIET && it.likesSpotlight }
 
         // 1. Safety / pacing check
-        if (tiredGuest != null && plan.pacingMode != PacingMode.PAUSED) {
+        if (tiredGuest != null) {
             return buildDecision(ActionType.PACE_SLOWDOWN_WATER, plan, guests, phase, tiredGuest, observation)
         }
 
         // 2. Awkward silence > 20 seconds -> unobtrusively revive the room
         if (observation.silenceSeconds >= 20) {
-            val hasKids = guests.any { it.isChild } || plan.scenario.occasion == PartyOccasion.KIDS_PARTY
+            val hasKids = activeGuests.any { it.isChild } || plan.scenario.occasion == PartyOccasion.KIDS_PARTY
             val type = when {
                 hasKids && phase == PartyPhase.ACTIVE_GAMES -> ActionType.GAME_KIDS
                 quietGuest != null -> ActionType.CHECK_IN_QUIET_GUEST
                 else -> ActionType.SILENCE_BREAKER
             }
-            return buildDecision(type, plan, guests, phase, quietGuest, observation)
+            val target = if (type == ActionType.GAME_KIDS) activeGuests.filter { it.isChild }.randomOrNull() else quietGuest
+            return buildDecision(type, plan, guests, phase, target, observation)
         }
 
         // 3. Toast schedule driven directly by ScenarioSettings (OFF by default; supports random range)
@@ -135,10 +158,7 @@ class PartyDirector {
             val effectiveInterval = (minSec * jitterFactor * paceMultiplier).toLong()
             if (secondsSinceLastToast >= effectiveInterval) {
                 // Respect guest boundaries & presence: only pick present adults who welcome toasts
-                val target = activeGuests
-                    .filter { !it.isChild && it.likesToasts && it.mood != GuestMood.AWAY }
-                    .minByOrNull { it.toastsCount }
-                return buildDecision(ActionType.TOAST, plan, activeGuests, phase, target, observation)
+                return buildDecision(ActionType.TOAST, plan, activeGuests, phase, pickToastGuest(activeGuests), observation)
             }
         }
 
@@ -146,7 +166,7 @@ class PartyDirector {
     }
 
     fun buildScenarioGenerationPrompt(plan: PartyPlan, guests: List<Guest>): Pair<String, String> {
-        val sc = plan.scenario
+        val sc = plan.scenario.safeFor(guests)
         val guestNames = if (guests.isEmpty()) "гости ещё не введены" else guests.joinToString(", ") {
             if (it.isChild) "${it.name} (ребёнок)" else "${it.name} (${it.preferredDrink})"
         }
@@ -177,7 +197,7 @@ class PartyDirector {
     }
 
     fun buildFallbackScenarioScript(plan: PartyPlan, guests: List<Guest>): String {
-        val sc = plan.scenario
+        val sc = plan.scenario.safeFor(guests)
         val hours = (plan.durationMinutes / 60).coerceAtLeast(1)
         if (plan.mode == PartyMode.SOLO_COMPANION || sc.occasion == PartyOccasion.SOLO_EVENING) {
             return buildString {
@@ -231,11 +251,11 @@ class PartyDirector {
         plan: PartyPlan,
         guests: List<Guest>,
         phase: PartyPhase,
-        targetGuest: Guest? = guests.randomOrNull(),
+        targetGuest: Guest? = guests.filter { it.isPresent }.randomOrNull(),
         observation: TableObservation = TableObservation(),
         soloProfile: SoloProfile = SoloProfile()
     ): DirectorDecision {
-        val sc = plan.scenario
+        val sc = plan.scenario.safeFor(guests)
         val presentGuests = guests.filter { it.isPresent }
         val guestListText = if (presentGuests.isEmpty()) {
             "Гости ещё не зарегистрированы"

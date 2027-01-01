@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -126,22 +127,26 @@ class LocalNeuralVisionEngine(private val context: Context) {
         val mpImage = BitmapImageBuilder(bitmap).build()
 
         val t0 = SystemClock.elapsedRealtimeNanos()
-        val faceRes = runCatching { fd.detect(mpImage) }.getOrNull()
-        val t1 = SystemClock.elapsedRealtimeNanos()
-        val poseRes = runCatching { pl.detect(mpImage) }.getOrNull()
-        val t2 = SystemClock.elapsedRealtimeNanos()
         val objRes = runCatching { od.detect(mpImage) }.getOrNull()
+        val t1 = SystemClock.elapsedRealtimeNanos()
+        val people = objRes?.detections().orEmpty()
+            .filter { it.categories().firstOrNull()?.categoryName().equals("person", ignoreCase = true) }
+            .map { it.boundingBox().toPixelBox() }
+        val faces = countFaces(fd, bitmap, people)
+        val t2 = SystemClock.elapsedRealtimeNanos()
+        val poseRes = runCatching { pl.detect(mpImage) }.getOrNull()
         val t3 = SystemClock.elapsedRealtimeNanos()
 
-        val faces = faceRes?.detections()?.size ?: 0
         val poses = poseRes?.landmarks() ?: emptyList()
         var raisedHands = 0
         for (landmarks in poses) {
             if (landmarks.size > 16) {
-                val noseY = landmarks[0].y()
-                val leftWristY = landmarks[15].y()
-                val rightWristY = landmarks[16].y()
-                if (leftWristY < noseY + 0.08f || rightWristY < noseY + 0.08f) {
+                // 0 is the nose; 11/12 are the shoulders and 15/16 the wrists, left and right.
+                val raised = listOf(11 to 15, 12 to 16).any { (shoulder, wrist) ->
+                    landmarks[wrist].visibility().orElse(0f) > 0.5f &&
+                        FaceSearch.isHandRaised(landmarks[0].y(), landmarks[shoulder].y(), landmarks[wrist].y())
+                }
+                if (raised) {
                     raisedHands++
                 }
             }
@@ -174,12 +179,32 @@ class LocalNeuralVisionEngine(private val context: Context) {
             bottlesCount = bottles,
             glassesCount = glasses,
             phonesCount = phones,
-            faceMs = (t1 - t0) / 1_000_000f,
-            poseMs = (t2 - t1) / 1_000_000f,
-            objectMs = (t3 - t2) / 1_000_000f,
+            faceMs = (t2 - t1) / 1_000_000f,
+            poseMs = (t3 - t2) / 1_000_000f,
+            objectMs = (t1 - t0) / 1_000_000f,
             delegateName = activeDelegate
         )
     }
+
+    private fun countFaces(detector: FaceDetector, bitmap: Bitmap, people: List<PixelBox>): Int {
+        // A face right in front of the phone leaves no body in the frame for the object detector to find.
+        val areas = people.mapNotNull { FaceSearch.headArea(it, bitmap.width, bitmap.height) }
+            .ifEmpty { listOf(PixelBox(0, 0, bitmap.width, bitmap.height)) }
+        val found = areas.flatMap { area ->
+            runCatching {
+                val crop = Bitmap.createBitmap(bitmap, area.left, area.top, area.width, area.height)
+                val faces = detector.detect(BitmapImageBuilder(crop).build()).detections().map {
+                    val box = it.boundingBox().toPixelBox()
+                    box.copy(left = box.left + area.left, top = box.top + area.top)
+                }
+                if (crop !== bitmap) crop.recycle()
+                if (people.isEmpty()) faces else faces.take(1)
+            }.getOrDefault(emptyList())
+        }
+        return FaceSearch.countDistinct(found)
+    }
+
+    private fun RectF.toPixelBox() = PixelBox(left.toInt(), top.toInt(), width().toInt(), height().toInt())
 
     fun close() {
         runCatching { faceDetector?.close() }
@@ -207,7 +232,7 @@ class LocalNeuralVisionEngine(private val context: Context) {
                             .build()
                     )
                     .setRunningMode(RunningMode.IMAGE)
-                    .setMaxResults(12)
+                    .setMaxResults(25)
                     .setScoreThreshold(0.35f)
                     .build()
             )

@@ -9,6 +9,9 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.util.Calendar
 import java.util.Locale
 
@@ -43,9 +46,7 @@ class KnowledgeSourceManager(private val context: Context) {
         runCatching {
             val rawName = resolveDisplayName(uri) ?: "book_${System.currentTimeMillis()}.txt"
             val safeName = rawName.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9._-]"), "_")
-            val text = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.bufferedReader(Charsets.UTF_8).readText()
-            }.orEmpty()
+            val text = context.contentResolver.openInputStream(uri)?.use { decodeText(it.readBytes()) }.orEmpty()
             if (text.isBlank()) return@runCatching null
 
             val dest = File(booksDir, safeName)
@@ -203,5 +204,19 @@ class KnowledgeSourceManager(private val context: Context) {
                 if (c.moveToFirst()) c.getString(0) else null
             }
         }.getOrNull()
+    }
+
+    companion object {
+        /** Many Russian .txt books are still in Windows-1251; read as UTF-8 they turn into question marks. */
+        internal fun decodeText(bytes: ByteArray): String {
+            fun startsWith(vararg bom: Int) = bytes.size >= bom.size && bom.indices.all { bytes[it] == bom[it].toByte() }
+            if (startsWith(0xFF, 0xFE) || startsWith(0xFE, 0xFF)) return String(bytes, Charsets.UTF_16)
+            val utf8 = try {
+                Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() // strict: reports bad bytes
+            } catch (_: CharacterCodingException) {
+                null
+            }
+            return (utf8 ?: String(bytes, Charset.forName("windows-1251"))).removePrefix("\uFEFF")
+        }
     }
 }

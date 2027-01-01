@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import ru.tamada.ipc.IpcConstants
 import ru.tamada.ipc.SkazSpeakRequest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class IpcConnectionState(val labelRu: String) {
     CONNECTED("Подключено по IPC"),
@@ -35,24 +37,41 @@ class SkazIpcClient(private val context: Context) {
     private var fallbackTts: TextToSpeech? = null
     private var fallbackReady = false
 
+    /** Voice for untagged Latin text: the first non-Russian language of the company. */
+    var latinLanguageTag: String = "en-US"
+
+    // Requests being spoken right now. A late "finished" of a cancelled line must not mute the next one.
+    private val activeRequests = ConcurrentHashMap.newKeySet<String>()
+
     private val _connectionState = MutableStateFlow(IpcConnectionState.FALLBACK)
     val connectionState: StateFlow<IpcConnectionState> = _connectionState.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    private val skazCallback = object : ISkazCallback.Stub() {
-        override fun onSpeechStarted(requestId: String) {
-            _isSpeaking.value = true
-        }
+    private fun markStarted(requestId: String) {
+        activeRequests.add(requestId)
+        _isSpeaking.value = true
+    }
 
-        override fun onSpeechFinished(requestId: String) {
-            _isSpeaking.value = false
-        }
+    private fun markFinished(requestId: String) {
+        activeRequests.remove(requestId)
+        _isSpeaking.value = activeRequests.isNotEmpty()
+    }
+
+    private fun markAllFinished() {
+        activeRequests.clear()
+        _isSpeaking.value = false
+    }
+
+    private val skazCallback = object : ISkazCallback.Stub() {
+        override fun onSpeechStarted(requestId: String) = markStarted(requestId)
+
+        override fun onSpeechFinished(requestId: String) = markFinished(requestId)
 
         override fun onError(requestId: String, errorMessage: String) {
             Log.w(TAG, "Skaz error ($requestId): $errorMessage")
-            _isSpeaking.value = false
+            markFinished(requestId)
         }
     }
 
@@ -64,14 +83,28 @@ class SkazIpcClient(private val context: Context) {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            skazService = null
-            _connectionState.value = IpcConnectionState.FALLBACK
+            onSkazLost()
             Log.w(TAG, "Disconnected from Skaz AIDL service")
         }
+
+        override fun onNullBinding(name: ComponentName?) = onSkazLost()
+
+        // Skaz was updated or reinstalled: this binding never comes back by itself.
+        override fun onBindingDied(name: ComponentName?) {
+            onSkazLost()
+            connect()
+        }
+    }
+
+    private fun onSkazLost() {
+        skazService = null
+        markAllFinished() // nobody is left to report the end of the line
+        _connectionState.value = IpcConnectionState.FALLBACK
     }
 
     fun connect() {
         initFallbackTts()
+        unbind()
         val intent = Intent(IpcConstants.ACTION_SKAZ_SERVICE)
         val resolveInfo = context.packageManager.resolveService(intent, 0)
         if (resolveInfo == null) {
@@ -89,6 +122,7 @@ class SkazIpcClient(private val context: Context) {
         try {
             isBound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
             if (!isBound) {
+                runCatching { context.unbindService(serviceConnection) }
                 _connectionState.value = IpcConnectionState.FALLBACK
             }
         } catch (e: SecurityException) {
@@ -97,16 +131,19 @@ class SkazIpcClient(private val context: Context) {
         }
     }
 
+    /** @return false when there is no voice at all: neither Skaz nor a system speech engine. */
     fun speak(
         text: String,
         voiceId: String = IpcConstants.Voices.TAMADA,
         preSfxId: String? = null,
         postSfxId: String? = null,
         interruptCurrent: Boolean = false
-    ) {
+    ): Boolean {
+        val segments = SpeechText.segments(text, latinLanguageTag)
+        if (segments.isEmpty()) return true
         val req = SkazSpeakRequest(
             requestId = UUID.randomUUID().toString(),
-            text = text,
+            text = segments.joinToString("\n") { it.text },
             voiceId = voiceId,
             preSfxId = preSfxId,
             postSfxId = postSfxId,
@@ -117,16 +154,51 @@ class SkazIpcClient(private val context: Context) {
         if (remote != null) {
             try {
                 remote.speak(req.toJson(), skazCallback)
-                return
+                return true
             } catch (e: Exception) {
                 Log.e(TAG, "Skaz IPC call failed, falling back to local TTS", e)
             }
         }
+        return speakWithSystemTts(req.requestId, segments, interruptCurrent)
+    }
 
-        // Fallback: Android system TTS
-        if (fallbackReady) {
-            val queueMode = if (interruptCurrent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            fallbackTts?.speak(text, queueMode, null, req.requestId)
+    private fun speakWithSystemTts(requestId: String, segments: List<SpeechText.Segment>, interrupt: Boolean): Boolean {
+        val tts = fallbackTts?.takeIf { fallbackReady } ?: return false
+        val parts = segments.flatMap { seg ->
+            seg.text.chunked(TextToSpeech.getMaxSpeechInputLength() - 1).map { it to seg.languageTag }
+        }
+        if (interrupt) {
+            tts.stop()
+            markAllFinished()
+        }
+        parts.forEachIndexed { idx, (part, languageTag) ->
+            // The language is captured per utterance, so queued lines keep their own voice.
+            if (tts.setLanguage(Locale.forLanguageTag(languageTag)) < TextToSpeech.LANG_AVAILABLE) {
+                tts.setLanguage(RUSSIAN)
+            }
+            val utteranceId = if (idx == parts.lastIndex) "$requestId$LAST_PART" else "$requestId#$idx"
+            tts.speak(part, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        }
+        return true
+    }
+
+    private val ttsProgress = object : UtteranceProgressListener() {
+        private fun requestOf(utteranceId: String) = utteranceId.substringBefore('#')
+
+        override fun onStart(utteranceId: String) = markStarted(requestOf(utteranceId))
+
+        override fun onDone(utteranceId: String) {
+            if (utteranceId.endsWith(LAST_PART)) markFinished(requestOf(utteranceId))
+        }
+
+        override fun onStop(utteranceId: String, interrupted: Boolean) = markFinished(requestOf(utteranceId))
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String) = markFinished(requestOf(utteranceId))
+
+        override fun onError(utteranceId: String, errorCode: Int) {
+            Log.w(TAG, "System TTS error $errorCode")
+            markFinished(requestOf(utteranceId))
         }
     }
 
@@ -176,24 +248,31 @@ class SkazIpcClient(private val context: Context) {
         } catch (_: Exception) {
         }
         fallbackTts?.stop()
-        _isSpeaking.value = false
+        markAllFinished()
     }
 
     fun disconnect() {
+        unbind()
+        fallbackTts?.shutdown()
+        fallbackTts = null
+        fallbackReady = false
+        markAllFinished()
+    }
+
+    private fun unbind() {
         if (isBound) {
             runCatching { context.unbindService(serviceConnection) }
             isBound = false
         }
         skazService = null
-        fallbackTts?.shutdown()
-        fallbackTts = null
     }
 
     private fun initFallbackTts() {
         if (fallbackTts != null) return
         fallbackTts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                fallbackTts?.language = Locale("ru", "RU")
+                fallbackTts?.language = RUSSIAN
+                fallbackTts?.setOnUtteranceProgressListener(ttsProgress)
                 fallbackReady = true
             }
         }
@@ -201,5 +280,7 @@ class SkazIpcClient(private val context: Context) {
 
     companion object {
         private const val TAG = "SkazIpcClient"
+        private const val LAST_PART = "#last"
+        private val RUSSIAN: Locale = Locale.forLanguageTag("ru-RU")
     }
 }

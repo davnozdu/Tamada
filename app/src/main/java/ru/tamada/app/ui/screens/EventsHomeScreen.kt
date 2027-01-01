@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -182,9 +181,11 @@ fun EventsHomeScreen(
                                         Icon(Icons.Default.Share, contentDescription = "Экспорт JSON")
                                     }
                                     if (state.savedEvents.size > 1) {
-                                        IconButton(onClick = { onDeleteEvent(event.id) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Удалить")
-                                        }
+                                        DeleteButton(
+                                            question = "Удалить «${event.title}»?",
+                                            explanation = "План и список гостей этого мероприятия будет не вернуть. Общий справочник гостей останется.",
+                                            onConfirmed = { onDeleteEvent(event.id) }
+                                        )
                                     }
                                 }
                             }

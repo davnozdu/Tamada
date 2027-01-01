@@ -61,6 +61,11 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions {
+        // android.util.Log etc. are no-op stubs in local JVM tests
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -90,4 +95,8 @@ dependencies {
     implementation(libs.mediapipe.tasks.vision)
 
     debugImplementation(libs.androidx.ui.tooling)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

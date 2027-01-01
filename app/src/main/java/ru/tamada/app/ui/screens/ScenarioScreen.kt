@@ -1,9 +1,5 @@
 package ru.tamada.app.ui.screens
 
-import android.content.Intent
-import android.speech.RecognizerIntent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,15 +46,7 @@ fun ScenarioScreen(
 ) {
     val sc = state.plan.scenario
     val sp = state.soloProfile
-    val speechLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-        val spoken = matches?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            onDictatedSoloInfo(spoken)
-        }
-    }
+    val dictate = rememberDictation(onDictatedSoloInfo)
 
     Column(
         modifier = Modifier
@@ -217,12 +205,7 @@ fun ScenarioScreen(
                     )
                     Button(
                         onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Расскажи о себе: характер, интересы, как любишь отдыхать")
-                            }
-                            runCatching { speechLauncher.launch(intent) }
+                            dictate("ru-RU", "Расскажи о себе: характер, интересы, как любишь отдыхать")
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

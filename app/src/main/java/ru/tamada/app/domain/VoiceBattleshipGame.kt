@@ -37,20 +37,39 @@ object VoiceBattleshipEngine {
         )
     }
 
+    private val coordinateToken = Regex("\\p{L}+|\\d+")
+    private val columnNames = mapOf(
+        "а" to 0, "a" to 0,
+        "б" to 1, "бэ" to 1, "бе" to 1, "b" to 1, "би" to 1,
+        "в" to 2, "вэ" to 2, "ве" to 2, "c" to 2, "си" to 2,
+        "г" to 3, "гэ" to 3, "ге" to 3, "d" to 3, "ди" to 3,
+        "д" to 4, "дэ" to 4, "де" to 4, "e" to 4
+    )
+    private val rowNames = mapOf(
+        "1" to 0, "один" to 0, "one" to 0,
+        "2" to 1, "два" to 1, "two" to 1,
+        "3" to 2, "три" to 2, "three" to 2,
+        "4" to 3, "четыре" to 3, "four" to 3,
+        "5" to 4, "пять" to 4, "five" to 4
+    )
+
+    /**
+     * Finds a coordinate in a short phrase: «Б3», «стреляю в Б3», «бэ три».
+     * The column must be a word of its own right before the row, so letters inside other words don't count.
+     * A coordinate said as two words has to close the phrase: «в три часа» is not a shot.
+     */
     fun parseCoordinate(raw: String): Pair<Int, Int>? {
-        val clean = raw.uppercase().replace(" ", "").replace("-", "")
-        val colChar = clean.firstOrNull { it in "АБВГДABCDE" } ?: return null
-        val rowDigit = clean.firstOrNull { it in '1'..'5' } ?: return null
-        val col = when (colChar) {
-            'А', 'A' -> 0
-            'Б', 'B' -> 1
-            'В', 'C' -> 2
-            'Г', 'D' -> 3
-            'Д', 'E' -> 4
-            else -> return null
-        }
-        val row = (rowDigit - '1')
-        return row to col
+        val text = raw.lowercase()
+        val tokens = coordinateToken.findAll(text).toList()
+        if (tokens.size > 7) return null
+        return tokens.zipWithNext()
+            .mapNotNull { (column, row) ->
+                val c = columnNames[column.value]
+                val r = rowNames[row.value]
+                val glued = text.substring(column.range.last + 1, row.range.first) in setOf("", "-")
+                if (c != null && r != null && (glued || row === tokens.last())) r to c else null
+            }
+            .lastOrNull()
     }
 
     fun fireAtAi(state: BattleshipState, row: Int, col: Int): BattleshipState {

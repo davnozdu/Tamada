@@ -3,6 +3,7 @@ package ru.tamada.app.ui.screens
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -13,6 +14,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -48,9 +50,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +71,6 @@ import ru.tamada.app.vision.LocalVisionMetrics
 import ru.tamada.app.vision.TableVisionAnalyzer
 import java.util.concurrent.Executors
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveHostScreen(
     state: TamadaUiState,
@@ -86,6 +87,8 @@ fun LiveHostScreen(
     onAskOpenFloor: () -> Unit,
     onConfirmGuestFloor: (String) -> Unit,
     onFinishGuestFloor: () -> Unit,
+    onDeclineGuestFloor: () -> Unit,
+    onCancelFloor: () -> Unit,
     onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
     onToggleMusic: () -> Unit,
     onSetZoom: (Float) -> Unit,
@@ -109,27 +112,115 @@ fun LiveHostScreen(
     onCycleCloudMusic: () -> Unit,
     onCycleMusicTimeout: () -> Unit
 ) {
-    // Low-heat tripod dim overlay
-    if (state.dimScreenForTripod) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable { onToggleDimScreen() },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Тамада в эфире (режим экономии тепла)", color = Color(0xFF666666))
-                Text(
-                    "${state.elapsedMinutes} / ${state.plan.durationMinutes} мин • ${state.currentPhase.titleRu}",
-                    color = Color(0xFF444444)
-                )
-                Text("Коснитесь экрана, чтобы вернуть панель", color = Color(0xFF333333))
-            }
-        }
-        return
+    Box(modifier = Modifier.fillMaxSize()) {
+        LivePanel(
+            state = state,
+            hasCameraPermission = hasCameraPermission,
+            onVisionMetrics = onVisionMetrics,
+            onVisionSnapshot = onVisionSnapshot,
+            onTriggerAction = onTriggerAction,
+            onCycleGuestMood = onCycleGuestMood,
+            onToggleSlowMode = onToggleSlowMode,
+            onToggleDimScreen = onToggleDimScreen,
+            onStartParty = onStartParty,
+            onStopParty = onStopParty,
+            onInterruptHost = onInterruptHost,
+            onAskOpenFloor = onAskOpenFloor,
+            onConfirmGuestFloor = onConfirmGuestFloor,
+            onFinishGuestFloor = onFinishGuestFloor,
+            onDeclineGuestFloor = onDeclineGuestFloor,
+            onCancelFloor = onCancelFloor,
+            onTriggerSfx = onTriggerSfx,
+            onToggleMusic = onToggleMusic,
+            onSetZoom = onSetZoom,
+            onFlipCamera = onFlipCamera,
+            onToggleAutoPhoto = onToggleAutoPhoto,
+            onCapturePhotoNow = onCapturePhotoNow,
+            onSendPhotoAlbum = onSendPhotoAlbum,
+            onToggleAutoVolume = onToggleAutoVolume,
+            onDistributeMissions = onDistributeMissions,
+            onRevealMissions = onRevealMissions,
+            onAddQuickReminder = onAddQuickReminder,
+            onAddNewYearChimes = onAddNewYearChimes,
+            onRemoveReminder = onRemoveReminder,
+            onAnnounceOscars = onAnnounceOscars,
+            onApproveMusic = onApproveMusic,
+            onRejectMusic = onRejectMusic,
+            onCycleDanceLimit = onCycleDanceLimit,
+            onToggleAutoVideo = onToggleAutoVideo,
+            onToastVideoSaved = onToastVideoSaved,
+            onStartChildPoem = onStartChildPoem,
+            onCycleCloudMusic = onCycleCloudMusic,
+            onCycleMusicTimeout = onCycleMusicTimeout
+        )
+        // Drawn over the panel, not instead of it: the camera keeps watching the table while the screen is dark.
+        if (state.dimScreenForTripod) DimOverlay(state, onToggleDimScreen)
     }
+}
 
+/** A black screen saves heat and battery on the tripod. */
+@Composable
+private fun DimOverlay(state: TamadaUiState, onWake: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable { onWake() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Тамада в эфире (режим экономии тепла)", color = Color(0xFF666666))
+            Text(
+                "${state.elapsedMinutes} / ${state.plan.durationMinutes} мин • ${state.currentPhase.titleRu}",
+                color = Color(0xFF444444)
+            )
+            Text("Коснитесь экрана, чтобы вернуть панель", color = Color(0xFF333333))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LivePanel(
+    state: TamadaUiState,
+    hasCameraPermission: Boolean,
+    onVisionMetrics: (Float, Float, LocalVisionMetrics, String) -> Unit,
+    onVisionSnapshot: (String) -> Unit,
+    onTriggerAction: (PartyDirector.ActionType) -> Unit,
+    onCycleGuestMood: (String) -> Unit,
+    onToggleSlowMode: () -> Unit,
+    onToggleDimScreen: () -> Unit,
+    onStartParty: () -> Unit,
+    onStopParty: () -> Unit,
+    onInterruptHost: () -> Unit,
+    onAskOpenFloor: () -> Unit,
+    onConfirmGuestFloor: (String) -> Unit,
+    onFinishGuestFloor: () -> Unit,
+    onDeclineGuestFloor: () -> Unit,
+    onCancelFloor: () -> Unit,
+    onTriggerSfx: (sfxId: String, query: String, label: String) -> Unit,
+    onToggleMusic: () -> Unit,
+    onSetZoom: (Float) -> Unit,
+    onFlipCamera: () -> Unit,
+    onToggleAutoPhoto: (Boolean) -> Unit,
+    onCapturePhotoNow: () -> Unit,
+    onSendPhotoAlbum: () -> Unit,
+    onToggleAutoVolume: (Boolean) -> Unit,
+    onDistributeMissions: () -> Unit,
+    onRevealMissions: () -> Unit,
+    onAddQuickReminder: (Int, String, ReminderTarget) -> Unit,
+    onAddNewYearChimes: () -> Unit,
+    onRemoveReminder: (String) -> Unit,
+    onAnnounceOscars: () -> Unit,
+    onApproveMusic: (Int) -> Unit,
+    onRejectMusic: (Int) -> Unit,
+    onCycleDanceLimit: () -> Unit,
+    onToggleAutoVideo: (Boolean) -> Unit,
+    onToastVideoSaved: (String) -> Unit,
+    onStartChildPoem: () -> Unit,
+    onCycleCloudMusic: () -> Unit,
+    onCycleMusicTimeout: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -194,58 +285,6 @@ fun LiveHostScreen(
             }
         }
 
-        // Live Vision & Microphone telemetry card
-        val lv = state.localVision
-        val obs = state.observation
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    "👁 Людей: ${lv.peopleCount} (лиц: ${lv.facesCount}) • 🍾 ${lv.bottlesCount} • 🥂 ${lv.glassesCount} • 📱 ${lv.phonesCount} • ${lv.delegateName} ${"%.0f".format(lv.totalMs)}мс",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (lv.detectedObjects.isNotEmpty()) {
-                    Text(
-                        "На столе: ${lv.objectsSummaryRu()}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Text(
-                    "🎤 ${obs.audioVibeLabel} (${"%.0f".format(obs.roomEnergyDb)} дБ) • Тишина: ${obs.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                state.hostRemoteAddress?.let { addr ->
-                    val btLabel = if (state.hostBluetoothActive) " • 🔵 Bluetooth готов" else ""
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "📡 Пульт: $addr$btLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        val ctx = LocalContext.current
-                        AssistChip(
-                            onClick = {
-                                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                runCatching { ctx.startActivity(intent) }
-                            },
-                            label = { Text("🔵 Подключить пульт") }
-                        )
-                    }
-                }
-            }
-        }
-
         // Interactive open-floor banner when a guest is taking the word
         when (val fl = state.floorState) {
             is FloorState.AskingOpenFloor -> {
@@ -254,15 +293,18 @@ fun LiveHostScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("🎤 Ждём желающего взять слово / подарить подарок...", style = MaterialTheme.typography.labelMedium)
+                        Text(if (fl.forChildPoem) "🎅 Кто из детей читает стих?" else "🎤 Ждём желающего взять слово / подарить подарок...", style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val candidates = state.guests.map { it.name }.ifEmpty { listOf("Гость") }
-                            candidates.take(5).forEach { name ->
+                            val present = state.guests.filter { it.isPresent }
+                            val candidates = (if (fl.forChildPoem) present.filter { it.isChild } else present)
+                                .map { it.name }.ifEmpty { listOf("Гость") }
+                            candidates.forEach { name ->
                                 AssistChip(
                                     onClick = { onConfirmGuestFloor(name) },
                                     label = { Text("Слово: $name") }
                                 )
                             }
+                            AssistChip(onClick = onCancelFloor, label = { Text("✕ Никто") })
                         }
                     }
                 }
@@ -277,9 +319,10 @@ fun LiveHostScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Это ${fl.candidateName}?", style = MaterialTheme.typography.titleSmall)
-                        Button(onClick = { onConfirmGuestFloor(fl.candidateName) }) {
-                            Text("Да, передать слово")
+                        Text("Слово берёт ${fl.candidateName}?", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = onDeclineGuestFloor) { Text("Нет") }
+                            Button(onClick = { onConfirmGuestFloor(fl.candidateName) }) { Text("Да") }
                         }
                     }
                 }
@@ -304,109 +347,164 @@ fun LiveHostScreen(
             is FloorState.Idle -> Unit
         }
 
-        // Quick Host Controls (adapts cleanly for Solo Companion mode!)
-        val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
-            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            AssistChip(
-                onClick = { onTriggerAction(PartyDirector.ActionType.TOAST) },
-                label = { Text(if (isSolo) "🥂 Чокнуться вдвоём" else "🥂 Тост") }
-            )
-            if (isSolo) {
-                AssistChip(
-                    onClick = { onTriggerAction(PartyDirector.ActionType.SILENCE_BREAKER) },
-                    label = { Text("💬 Поболтать") }
-                )
-            } else {
-                AssistChip(
-                    onClick = onAskOpenFloor,
-                    label = { Text("🎤 Кто хочет слово?") }
-                )
-                if (state.plan.scenario.hasGifts) {
-                    AssistChip(
-                        onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
-                        label = { Text("🎁 Подарки") }
-                    )
-                }
-                AssistChip(
-                    onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
-                    label = { Text("🎭 Шарада") }
-                )
-                AssistChip(
-                    onClick = { onTriggerAction(PartyDirector.ActionType.GAME_KIDS) },
-                    label = { Text("🎅 Детям") }
-                )
-            }
-            AssistChip(
-                onClick = { onTriggerAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) },
-                label = { Text("💧 Пауза") }
-            )
-            AssistChip(
-                onClick = onInterruptHost,
-                label = { Text("🤫 Тихо!") }
-            )
-            if (!isSolo) {
-                AssistChip(
-                    onClick = onToggleSlowMode,
-                    label = {
-                        Text(
-                            if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
-                        )
-                    }
-                )
-            }
-        }
-
-        // Skaz Live Sound & Music Director bar
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            AssistChip(
-                onClick = onToggleMusic,
-                label = { Text(if (state.isMusicPlaying) "🔇 Стоп музыка" else "🎵 Музыка (Skaz)") }
-            )
-            AssistChip(
-                onClick = { onTriggerSfx("glass_clink", "clinking wine glasses cheers", "Звон бокалов") },
-                label = { Text("🥂 Чокнуться") }
-            )
-            AssistChip(
-                onClick = { onTriggerSfx("applause", "warm crowd applause", "Аплодисменты") },
-                label = { Text("👏 Хлопки") }
-            )
-            AssistChip(
-                onClick = { onTriggerSfx("laughter", "friendly party laughter", "Смех") },
-                label = { Text("😂 Смех") }
-            )
-            AssistChip(
-                onClick = { onTriggerSfx("drumroll", "short drumroll fanfare", "Барабанная дробь") },
-                label = { Text("🥁 Дробь") }
-            )
-        }
-
-        // Guest status chips (tap to simulate/override mood)
-        if (state.guests.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                state.guests.forEach { guest ->
-                    AssistChip(
-                        onClick = { onCycleGuestMood(guest.id) },
-                        label = { Text("${guest.name}: ${guest.toastsCount}т (${guest.mood.labelRu})") }
-                    )
-                }
-            }
-        }
-
-        // Host speech feed + Party Extras card (scrollable together!)
+        // Everything below the camera scrolls: on a small screen the controls used to push the feed out of sight.
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                // Live Vision & Microphone telemetry card
+                val lv = state.localVision
+                val obs = state.observation
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "👁 Людей: ${lv.peopleCount} (лиц: ${lv.facesCount}) • 🍾 ${lv.bottlesCount} • 🥂 ${lv.glassesCount} • 📱 ${lv.phonesCount} • ${lv.delegateName} ${"%.0f".format(lv.totalMs)}мс",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (lv.detectedObjects.isNotEmpty()) {
+                            Text(
+                                "На столе: ${lv.objectsSummaryRu()}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Text(
+                            "🎤 ${obs.audioVibeLabel} (${"%.0f".format(obs.roomEnergyDb)} дБ) • Тишина: ${obs.silenceSeconds}с • Темп: ${state.plan.pacingMode.titleRu}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        state.hostRemoteAddress?.let { addr ->
+                            val btLabel = if (state.hostBluetoothActive) " • 🔵 Bluetooth готов" else ""
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "📡 Пульт: $addr$btLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val ctx = LocalContext.current
+                                AssistChip(
+                                    onClick = {
+                                        val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { ctx.startActivity(intent) }
+                                    },
+                                    label = { Text("🔵 Подключить пульт") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                // Quick Host Controls (adapts cleanly for Solo Companion mode!)
+                val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
+                    state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = { onTriggerAction(PartyDirector.ActionType.TOAST) },
+                        label = { Text(if (isSolo) "🥂 Чокнуться вдвоём" else "🥂 Тост") }
+                    )
+                    if (isSolo) {
+                        AssistChip(
+                            onClick = { onTriggerAction(PartyDirector.ActionType.SILENCE_BREAKER) },
+                            label = { Text("💬 Поболтать") }
+                        )
+                    } else {
+                        AssistChip(
+                            onClick = onAskOpenFloor,
+                            label = { Text("🎤 Кто хочет слово?") }
+                        )
+                        if (state.plan.scenario.hasGifts) {
+                            AssistChip(
+                                onClick = { onTriggerAction(PartyDirector.ActionType.GIFT_TIME) },
+                                label = { Text("🎁 Подарки") }
+                            )
+                        }
+                        AssistChip(
+                            onClick = { onTriggerAction(PartyDirector.ActionType.GAME_ADULT) },
+                            label = { Text("🎭 Шарада") }
+                        )
+                        AssistChip(
+                            onClick = { onTriggerAction(PartyDirector.ActionType.GAME_KIDS) },
+                            label = { Text("🎅 Детям") }
+                        )
+                    }
+                    AssistChip(
+                        onClick = { onTriggerAction(PartyDirector.ActionType.PACE_SLOWDOWN_WATER) },
+                        label = { Text("💧 Пауза") }
+                    )
+                    AssistChip(
+                        onClick = onInterruptHost,
+                        label = { Text("🤫 Тихо!") }
+                    )
+                    if (!isSolo) {
+                        AssistChip(
+                            onClick = onToggleSlowMode,
+                            label = {
+                                Text(
+                                    if (state.plan.pacingMode == PacingMode.SLOWED) "⚡ Обычный темп" else "🐢 Замедлить"
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+            item {
+                // Skaz Live Sound & Music Director bar
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AssistChip(
+                        onClick = onToggleMusic,
+                        label = { Text(if (state.isMusicPlaying) "🔇 Стоп музыка" else "🎵 Музыка") }
+                    )
+                    AssistChip(
+                        onClick = { onTriggerSfx("glass_clink", "clinking wine glasses cheers", "Звон бокалов") },
+                        label = { Text("🥂 Чокнуться") }
+                    )
+                    AssistChip(
+                        onClick = { onTriggerSfx("applause", "warm crowd applause", "Аплодисменты") },
+                        label = { Text("👏 Хлопки") }
+                    )
+                    AssistChip(
+                        onClick = { onTriggerSfx("laughter", "friendly party laughter", "Смех") },
+                        label = { Text("😂 Смех") }
+                    )
+                    AssistChip(
+                        onClick = { onTriggerSfx("drumroll", "short drumroll fanfare", "Барабанная дробь") },
+                        label = { Text("🥁 Дробь") }
+                    )
+                }
+            }
+            if (state.guests.isNotEmpty()) {
+                item {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.guests.forEach { guest ->
+                            AssistChip(
+                                onClick = { onCycleGuestMood(guest.id) },
+                                label = { Text("${guest.name}: ${guest.toastsCount}т (${guest.mood.labelRu})") }
+                            )
+                        }
+                    }
+                }
+            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -600,24 +698,36 @@ private fun TripodCameraPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember { ContextCompat.getMainExecutor(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val currentSnapshotInterval by rememberUpdatedState(snapshotIntervalMs)
     val analyzer = remember {
         TableVisionAnalyzer(
             context = context,
-            snapshotIntervalMsProvider = { snapshotIntervalMs },
+            snapshotIntervalMsProvider = { currentSnapshotInterval },
             onMetrics = onVisionMetrics,
             onSnapshotBase64 = onVisionSnapshot
         )
     }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     val previewView = remember { PreviewView(context) }
 
     DisposableEffect(Unit) {
+        val future = ProcessCameraProvider.getInstance(context)
+        var disposed = false
+        future.addListener({
+            // The camera service may answer after the screen has been closed.
+            if (!disposed) cameraProvider = runCatching { future.get() }.getOrNull()
+        }, mainExecutor)
         onDispose {
+            disposed = true
             runCatching { activeRecording?.stop() }
-            analyzer.close()
+            // Order matters: no new frames first, then the models are closed on the thread that uses them.
+            runCatching { cameraProvider?.unbindAll() }
+            analysisExecutor.execute { analyzer.close() }
             analysisExecutor.shutdown()
         }
     }
@@ -629,86 +739,52 @@ private fun TripodCameraPreview(
     }
 
     // Selective toast video recording: starts when guest takes the floor, stops & saves MP4 to Movies/Tamada!
-    LaunchedEffect(shouldRecordVideo, videoCapture) {
-        val vc = videoCapture ?: return@LaunchedEffect
-        if (shouldRecordVideo && activeRecording == null) {
-            runCatching {
-                val safeGuest = recordingGuestName.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9_-]"), "_").ifBlank { "toast" }
-                val fileName = "tamada_toast_${safeGuest}_${System.currentTimeMillis()}.mp4"
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tamada")
-                    }
+    // Restarts for the next speaker and after a camera flip, each time into a file of its own.
+    LaunchedEffect(if (shouldRecordVideo) recordingGuestName else null, videoCapture) {
+        runCatching { activeRecording?.stop() }
+        activeRecording = null
+        val capture = videoCapture
+        if (shouldRecordVideo && capture != null) {
+            activeRecording = runCatching {
+                startToastRecording(context, capture, recordingGuestName) { finished, saved ->
+                    if (activeRecording === finished) activeRecording = null
+                    if (saved) onToastVideoSaved(recordingGuestName)
                 }
-                val mediaStoreOutput = MediaStoreOutputOptions.Builder(
-                    context.contentResolver,
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                ).setContentValues(contentValues).build()
-
-                val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-                val pending = vc.output.prepareRecording(context, mediaStoreOutput).let { prep ->
-                    if (hasAudio) prep.withAudioEnabled() else prep
-                }
-                activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                    if (event is VideoRecordEvent.Finalize) {
-                        activeRecording = null
-                        if (!event.hasError()) {
-                            onToastVideoSaved(recordingGuestName)
-                        }
-                    }
-                }
-            }
-        } else if (!shouldRecordVideo && activeRecording != null) {
-            runCatching { activeRecording?.stop() }
-            activeRecording = null
+            }.getOrNull()
         }
     }
 
-    LaunchedEffect(useFrontCamera) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
-            val provider = cameraProviderFuture.get()
-            val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
-            }
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-                .also {
-                    it.setAnalyzer(analysisExecutor, analyzer)
-                }
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.HD))
-                .build()
-            val vc = VideoCapture.withOutput(recorder)
-            val preferred = if (useFrontCamera) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
-            val selector = if (provider.hasCamera(preferred)) {
-                preferred
-            } else if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            } else {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            }
+    LaunchedEffect(useFrontCamera, cameraProvider) {
+        val provider = cameraProvider ?: return@LaunchedEffect
+        val preview = Preview.Builder().build().also {
+            it.surfaceProvider = previewView.surfaceProvider
+        }
+        val analysis = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+            .also { it.setAnalyzer(analysisExecutor, analyzer) }
+        val recorder = Recorder.Builder()
+            .setQualitySelector(
+                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))
+            )
+            .build()
+        val capture = VideoCapture.withOutput(recorder)
+        fun has(selector: CameraSelector) = runCatching { provider.hasCamera(selector) }.getOrDefault(false)
+        val preferred = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val other = if (useFrontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+        val selector = if (has(preferred) || !has(other)) preferred else other
+        runCatching {
+            provider.unbindAll()
+            boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis, capture)
+            videoCapture = capture
+        }.onFailure {
+            // Fallback if device camera doesn't support 3 simultaneous streams
+            videoCapture = null
             runCatching {
                 provider.unbindAll()
-                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis, vc)
-                videoCapture = vc
-            }.onFailure {
-                // Fallback if device camera doesn't support 3 simultaneous streams
-                runCatching {
-                    provider.unbindAll()
-                    boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                    videoCapture = null
-                }
-            }
-        }, ContextCompat.getMainExecutor(context))
+                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+            }.onFailure { boundCamera = null }
+        }
     }
 
     Box(modifier = modifier) {
@@ -717,7 +793,7 @@ private fun TripodCameraPreview(
             factory = { previewView }
         )
 
-        if (shouldRecordVideo) {
+        if (activeRecording != null) {
             Text(
                 text = "🔴 Запись тоста ($recordingGuestName)",
                 color = Color.White,
@@ -753,4 +829,36 @@ private fun TripodCameraPreview(
             }
         }
     }
+}
+
+private fun startToastRecording(
+    context: Context,
+    capture: VideoCapture<Recorder>,
+    guestName: String,
+    onFinished: (recording: Recording?, saved: Boolean) -> Unit
+): Recording {
+    val safeGuest = guestName.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9_-]"), "_").ifBlank { "toast" }
+    val contentValues = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "tamada_toast_${safeGuest}_${System.currentTimeMillis()}.mp4")
+        put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tamada")
+        }
+    }
+    val output = MediaStoreOutputOptions.Builder(context.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        .setContentValues(contentValues)
+        .build()
+    val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    var recording: Recording? = null
+    recording = capture.output.prepareRecording(context, output)
+        .let { if (hasAudio) it.withAudioEnabled() else it }
+        .start(ContextCompat.getMainExecutor(context)) { event ->
+            if (event is VideoRecordEvent.Finalize) {
+                // A camera flip or a closed screen ends the recording early, yet the file is complete.
+                val saved = !event.hasError() || event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
+                onFinished(recording, saved)
+            }
+        }
+    return recording
 }

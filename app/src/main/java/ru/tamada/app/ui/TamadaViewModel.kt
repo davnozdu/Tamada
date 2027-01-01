@@ -7,10 +7,12 @@ import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
-import java.util.Calendar
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,10 +20,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.tamada.app.audio.CloudMusicDispatcher
 import ru.tamada.app.audio.CloudMusicService
 import ru.tamada.app.audio.CloudTrackInfo
 import ru.tamada.app.audio.LocalAudioAnalyzer
+import ru.tamada.app.audio.MusicVolume
+import ru.tamada.app.audio.PlexPlayResult
 import ru.tamada.app.audio.PlexConfig
 import ru.tamada.app.audio.PlexConfigStore
 import ru.tamada.app.audio.LocalAudioMetrics
@@ -32,6 +37,7 @@ import ru.tamada.app.domain.EventCard
 import ru.tamada.app.domain.GameCard
 import ru.tamada.app.domain.GameCategory
 import ru.tamada.app.domain.GameCompetitionMode
+import ru.tamada.app.domain.GameJudge
 import ru.tamada.app.domain.GameScoreboardState
 import ru.tamada.app.domain.Guest
 import ru.tamada.app.domain.GuestMood
@@ -49,11 +55,16 @@ import ru.tamada.app.domain.PartyPlan
 import ru.tamada.app.domain.PartyReminder
 import ru.tamada.app.domain.PendingMusicRequest
 import ru.tamada.app.domain.ReminderTarget
+import ru.tamada.app.domain.RoundParser
 import ru.tamada.app.domain.ScenarioSettings
 import ru.tamada.app.domain.SecretMissionsCatalog
 import ru.tamada.app.domain.SoloProfile
 import ru.tamada.app.domain.TableObservation
 import ru.tamada.app.domain.VoiceBattleshipEngine
+import ru.tamada.app.domain.VoiceGameCommand
+import ru.tamada.app.domain.VoiceIntents
+import ru.tamada.app.domain.isUnsuitableMusicRequest
+import ru.tamada.app.domain.spokenWords
 import ru.tamada.app.vision.AutoPhotographer
 import ru.tamada.app.ipc.IpcConnectionState
 import ru.tamada.app.ipc.RayaIpcClient
@@ -70,6 +81,7 @@ import ru.tamada.app.telegram.TelegramBotClient
 import ru.tamada.app.telegram.TelegramConfig
 import ru.tamada.app.telegram.TelegramConfigStore
 import ru.tamada.app.telegram.TelegramDiscoveredChat
+import ru.tamada.app.telegram.TelegramIncomingUpdate
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.tamada.app.remote.TamadaBluetoothServer
@@ -79,19 +91,13 @@ import ru.tamada.app.storage.EventStorage
 import ru.tamada.app.storage.KnowledgeSourceManager
 import ru.tamada.app.storage.VerifiedFact
 import ru.tamada.app.update.AppUpdater
+import ru.tamada.app.update.InstallStep
 import ru.tamada.app.update.ReleaseInfo
 import ru.tamada.app.update.UpdateCheckResult
 import ru.tamada.app.vision.LocalNeuralVisionEngine
 import ru.tamada.app.vision.LocalVisionMetrics
 import java.io.File
 import java.security.SecureRandom
-
-sealed interface FloorState {
-    data object Idle : FloorState
-    data object AskingOpenFloor : FloorState
-    data class ConfirmingGuest(val candidateName: String) : FloorState
-    data class GuestSpeaking(val guestName: String, val startedAtMs: Long = System.currentTimeMillis()) : FloorState
-}
 
 data class TamadaUiState(
     val activeEventId: String = "",
@@ -189,12 +195,18 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private val autoPhotographer = AutoPhotographer(appContext)
     private val cloudMusic = CloudMusicDispatcher(appContext)
     private val plexConfigStore = PlexConfigStore(appContext)
+    private val musicPrefs = appContext.getSharedPreferences("tamada_music", Context.MODE_PRIVATE)
     private var lastAutoVolumeAdjustMs: Long = 0L
     private val autoProcessingMusicIds = mutableSetOf<Int>()
     private val lastMusicRequestByChatMs = mutableMapOf<String, Long>()
     private val pendingCustomMusicPromptChats = mutableSetOf<String>()
     private var nextMusicRequestId = 1
     private var danceStartedAtMs: Long = 0L
+    // Level the current music was started with; ducking for speech is counted from it.
+    private var musicTargetVolume = MusicVolume.DEFAULT
+    private var externalPlayerActive = false
+    // Background mood to continue with when a Plex track ends; null for a single requested track.
+    private var plexMood: String? = null
     private val remoteServer = TamadaRemoteServer(appContext)
     private val bluetoothServer = TamadaBluetoothServer(appContext)
     private val appUpdater = AppUpdater(appContext)
@@ -227,15 +239,22 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             chatGptSubEmail = chatGptSubClient.accountEmail(),
             telegramConfig = telegramConfigStore.load(),
             plexServerUrl = plexConfigStore.load().serverUrl,
-            plexToken = plexConfigStore.load().token
+            plexToken = plexConfigStore.load().token,
+            cloudMusicService = CloudMusicService.entries
+                .firstOrNull { it.name == musicPrefs.getString("service", null) } ?: CloudMusicService.YOUTUBE_MUSIC,
+            musicTimeoutPolicy = MusicApprovalTimeoutPolicy.entries
+                .firstOrNull { it.name == musicPrefs.getString("timeout_policy", null) }
+                ?: MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S
         )
     }
 
     private fun persistActiveEvent() {
         val st = _uiState.value
+        val saved = st.savedEvents.firstOrNull { it.id == st.activeEventId }
         val card = EventCard(
             id = st.activeEventId.ifBlank { java.util.UUID.randomUUID().toString() },
             title = st.eventTitle.ifBlank { "Мероприятие" },
+            createdAtMs = saved?.createdAtMs ?: System.currentTimeMillis(),
             plan = st.plan,
             guests = st.guests
         )
@@ -243,10 +262,56 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 activeEventId = card.id,
-                savedEvents = eventStorage.loadAllEvents(),
-                guestDirectory = eventStorage.loadGuestDirectory()
+                savedEvents = listOf(card) + it.savedEvents.filterNot { e -> e.id == card.id }
             )
         }
+    }
+
+    private fun refreshGuestDirectory() {
+        _uiState.update { it.copy(guestDirectory = eventStorage.loadGuestDirectory()) }
+    }
+
+    /** Every way into an event goes through here, so nothing from the previous evening leaks into it. */
+    private fun openEvent(event: EventCard, message: String) {
+        if (_uiState.value.isLive) stopParty()
+        eventStorage.setActiveEventId(event.id)
+        latestSnapshotBase64 = null
+        playedGameCardIds.clear()
+        pendingCustomMusicPromptChats.clear()
+        pendingPrivateQuestionTarget.clear()
+        pendingGuestDmTarget.clear()
+        lastMusicRequestByChatMs.clear()
+        diceRollers.clear()
+        val presentNames = event.guests.filter { it.isPresent }.map { it.name }
+        _uiState.update { st ->
+            st.copy(
+                activeEventId = event.id,
+                eventTitle = event.title,
+                plan = event.plan,
+                guests = event.guests,
+                savedEvents = eventStorage.loadAllEvents(),
+                elapsedMinutes = 0,
+                currentPhase = PartyPhase.WARMUP,
+                observation = TableObservation(),
+                visionAiSummary = null,
+                feed = emptyList(),
+                capturedPhotosCount = autoPhotographer.listPhotos(event.id).size,
+                recordedToastVideosCount = 0,
+                secretMissions = emptyMap(),
+                pendingMusicRequests = emptyList(),
+                reminders = emptyList(),
+                floorState = FloorState.Idle,
+                isRecordingToastVideo = false,
+                isTelegramOnboardingActive = false,
+                telegramLotteryActive = false,
+                telegramDiceRolls = emptyMap(),
+                battleship = BattleshipState(),
+                scoreboard = st.scoreboard.fresh(buildPlayerList(st.scoreboard.playerCount, presentNames)),
+                extrasStatus = null,
+                eventStatusMessage = message
+            )
+        }
+        selectGameCategory(null)
     }
     val uiState: StateFlow<TamadaUiState> = _uiState.asStateFlow()
 
@@ -254,16 +319,25 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private var telegramOnboardingJob: Job? = null
     private var chatGptSignInJob: Job? = null
     private var lastTelegramUpdateId: Long = 0L
+    private var telegramPollingSinceMs: Long = 0L
     private var lastHostSpeechAtMs: Long = 0L
+    private var hostSpeechStartedAtMs: Long = 0L
+    private var hostLineJob: Job? = null
     private var lastToastAtMs: Long = 0L
     private var mediaRecorder: MediaRecorder? = null
-    private var latestSnapshotBase64: String? = null
-    private var isAnalyzingVision: Boolean = false
+    // Written by the camera thread.
+    @Volatile private var latestSnapshotBase64: String? = null
+    @Volatile private var latestSnapshotAtMs: Long = 0L
+    @Volatile private var isAnalyzingVision: Boolean = false
+    private var visionAiSummaryAtMs: Long = 0L
+    private var judgingCardId: String? = null
     private val playedGameCardIds = mutableSetOf<String>()
     // Maps guest chatId -> target moderator chatId ("ALL" means all moderators) while awaiting private question text
     private val pendingPrivateQuestionTarget = mutableMapOf<String, String>()
     // Maps sender chatId -> "CHOOSE_GUEST" or recipient chatId for guest-to-guest private messages
     private val pendingGuestDmTarget = mutableMapOf<String, String>()
+    // Telegram user id -> name on the lottery board; also keeps anyone from rolling twice
+    private val diceRollers = mutableMapOf<String, String>()
 
     init {
         skazClient.connect()
@@ -279,9 +353,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isSpeaking = speaking) }
                 // Echo avoidance + automatic music ducking while Tamada speaks
                 localAudioAnalyzer.setPausedForSpeech(speaking)
-                if (_uiState.value.isMusicPlaying) {
-                    skazClient.setBackgroundMusicVolume(if (speaking) 0.14f else 0.55f)
-                }
+                if (!speaking) lastHostSpeechAtMs = System.currentTimeMillis()
+                applyMusicVolume()
                 if (_uiState.value.isLive) {
                     if (speaking) rayaClient.stopListening() else rayaClient.startListening()
                 }
@@ -290,6 +363,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             rayaClient.connectionState.collect { st ->
                 _uiState.update { it.copy(rayaState = st) }
+                // Raya may appear (or come back after an update) in the middle of the party.
+                if (st == IpcConnectionState.CONNECTED && _uiState.value.isLive && !_uiState.value.isSpeaking) {
+                    rayaClient.startListening()
+                }
             }
         }
         viewModelScope.launch {
@@ -312,7 +389,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         state.copy(
                             guests = state.guests.map { g ->
                                 if (g.id == speakerId) {
-                                    g.copy(lastSpokeAtMs = event.timestampMs, mood = GuestMood.ACTIVE)
+                                    // «Устал» was set by hand and is not cancelled by one phrase.
+                                    g.copy(
+                                        lastSpokeAtMs = event.timestampMs,
+                                        mood = if (g.mood == GuestMood.TIRED) g.mood else GuestMood.ACTIVE
+                                    )
                                 } else {
                                     g
                                 }
@@ -320,73 +401,147 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
-                if (event.isWakeWordTriggered && _uiState.value.isLive) {
-                    triggerAction(PartyDirector.ActionType.SILENCE_BREAKER)
-                } else if (_uiState.value.isLive) {
-                    handleInteractiveTranscript(event.text, event.speakerName)
+                if (_uiState.value.isLive) {
+                    handleInteractiveTranscript(event.text, event.speakerName, event.isWakeWordTriggered)
                 }
+            }
+        }
+        cloudMusic.onPlexTrackFinished = {
+            val mood = plexMood
+            if (mood != null && _uiState.value.isMusicPlaying) {
+                playPlexMood(mood)
+            } else {
+                _uiState.update { it.copy(isMusicPlaying = false) }
             }
         }
     }
 
-    private fun handleInteractiveTranscript(rawText: String, detectedSpeaker: String?) {
-        val text = rawText.lowercase()
-        // Voice randomizer commands work anytime in live or games mode!
-        if (handleVoiceGameCommand(text, detectedSpeaker)) return
+    private fun isSoloEvening(state: TamadaUiState = _uiState.value): Boolean =
+        state.plan.mode == PartyMode.SOLO_COMPANION ||
+            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
 
-        when (val fl = _uiState.value.floorState) {
-            is FloorState.AskingOpenFloor -> {
-                if (text.contains("я ") || text.contains("хочу") || text.contains("тост") || text.contains("подар")) {
-                    val candidate = detectedSpeaker ?: _uiState.value.guests.firstOrNull { !it.isChild }?.name ?: "гость"
-                    askGuestConfirmation(candidate)
-                }
-            }
-            is FloorState.ConfirmingGuest -> {
-                if (text.contains("да") || text.contains("верно") || text.contains("правильно") || text.contains("я")) {
-                    confirmGuestFloor(fl.candidateName)
-                } else if (text.contains("нет")) {
-                    _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor) }
-                    speakAndLog(
-                        text = "Ой, прошу прощения! Представьтесь, пожалуйста, кто хочет взять слово?",
-                        voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-                        preSfxId = null,
-                        postSfxId = null,
-                        source = "Интерактив"
-                    )
-                }
-            }
+    /** One question to whichever LLM is selected; null when it is unavailable. */
+    private suspend fun askLlm(
+        system: String,
+        user: String,
+        maxTokens: Int,
+        effort: ReasoningEffort = ReasoningEffort.NONE,
+        temperature: Double = 0.85
+    ): String? {
+        val cfg = _uiState.value.llmConfig
+        return when (cfg.provider) {
+            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(system, user, maxTokens)
+            LlmProviderType.CHATGPT_SUBSCRIPTION ->
+                (chatGptSubClient.generate(cfg.model, system, user, effort) as? LlmResult.Success)?.text
+            else -> (openAiClient.generate(
+                config = cfg.copy(reasoningEffort = effort),
+                systemPrompt = system,
+                userPrompt = user,
+                maxTokens = maxTokens,
+                temperature = temperature
+            ) as? LlmResult.Success)?.text
+        }
+    }
+
+    private fun handleInteractiveTranscript(rawText: String, detectedSpeaker: String?, calledByName: Boolean) {
+        when (val floor = _uiState.value.floorState) {
             is FloorState.GuestSpeaking -> {
-                // Predict end of toast from natural Russian closing phrases -> instant glasses clink + applause!
-                val closingCue = listOf("ура", "выпьем", "за вас", "за всех", "до дна", "с новым годом", "будем", "за нас", "поднимем")
-                if (closingCue.any { text.contains(it) }) {
-                    finishGuestFloorAndThank()
+                // Nothing said during a toast is a command; only its closing words matter.
+                if (VoiceIntents.endsToast(rawText)) finishGuestFloorAndThank()
+                return
+            }
+            is FloorState.AskingOpenFloor -> {
+                val named = guestNamedIn(rawText)
+                if (named != null || VoiceIntents.volunteersToSpeak(rawText)) {
+                    val onlyAdult = _uiState.value.guests.filter { it.isPresent && !it.isChild }.singleOrNull()?.name
+                    val candidate = detectedSpeaker ?: named ?: onlyAdult
+                    if (candidate != null) {
+                        askGuestConfirmation(candidate, floor.forChildPoem)
+                    } else {
+                        say("Слышу желающего! Назовите, пожалуйста, своё имя.", "Интерактив")
+                    }
+                    return
                 }
             }
-            else -> Unit
+            is FloorState.ConfirmingGuest -> when (VoiceIntents.confirmation(rawText)) {
+                true -> {
+                    confirmGuestFloor(floor.candidateName)
+                    return
+                }
+                false -> {
+                    declineGuestFloor()
+                    return
+                }
+                null -> Unit
+            }
+            is FloorState.Idle -> Unit
         }
+
+        val phrase = VoiceIntents.withoutWakeWord(rawText)
+        if (handleVoiceGameCommand(phrase)) return
+        // At a table the host answers only when called by name; alone with one person it is a conversation.
+        if (calledByName || isSoloEvening()) replyToSpeech(phrase, detectedSpeaker)
     }
+
+    private fun guestNamedIn(rawText: String): String? {
+        val words = spokenWords(rawText)
+        return _uiState.value.guests.firstOrNull { g ->
+            val name = spokenWords(g.name)
+            g.isPresent && name.isNotEmpty() && words.windowed(name.size).any { it == name }
+        }?.name
+    }
+
+    private fun replyToSpeech(phrase: String, speaker: String?) {
+        if (phrase.isBlank()) {
+            triggerAction(PartyDirector.ActionType.SILENCE_BREAKER)
+            return
+        }
+        val base = decisionFor(PartyDirector.ActionType.SILENCE_BREAKER)
+        val who = speaker ?: if (isSoloEvening()) "Собеседник" else "Гость"
+        launchHostLine(
+            base.copy(
+                preSfxId = null,
+                postSfxId = null,
+                llmUserPrompt = "$who обращается к тебе: «$phrase». Ответь по существу и коротко, без объявлений на весь стол.",
+                fallbackLine = "Слышу вас! Без связи с ИИ поддержать разговор не смогу, зато могу бросить кубик, монетку или открыть следующую карточку."
+            )
+        )
+    }
+
+    private fun say(text: String, source: String, voiceId: String = ru.tamada.ipc.IpcConstants.Voices.TAMADA) =
+        speakAndLog(text = text, voiceId = voiceId, preSfxId = null, postSfxId = null, source = source)
 
     fun interruptHostNow() {
+        hostLineJob?.cancel()
         skazClient.stop()
     }
 
     fun askOpenFloor() {
-        _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor) }
+        if (isGuestSpeaking()) return
+        _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor()) }
         triggerAction(PartyDirector.ActionType.OPEN_FLOOR)
     }
 
-    fun askGuestConfirmation(candidateName: String) {
-        _uiState.update { it.copy(floorState = FloorState.ConfirmingGuest(candidateName)) }
-        speakAndLog(
-            text = "А это вы, $candidateName? Хотите взять слово? Я вас правильно понял?",
-            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = null,
-            postSfxId = null,
-            source = "Подтверждение гостя"
-        )
+    private fun isGuestSpeaking() = _uiState.value.floorState is FloorState.GuestSpeaking
+
+    /** «Это не я»: the question stays open for everyone else. */
+    fun declineGuestFloor() {
+        val asked = _uiState.value.floorState as? FloorState.ConfirmingGuest ?: return
+        _uiState.update { it.copy(floorState = FloorState.AskingOpenFloor(asked.forChildPoem)) }
+        say("Ой, прошу прощения! Представьтесь, пожалуйста, кто хочет взять слово?", "Интерактив")
+    }
+
+    fun cancelFloor() {
+        if (!isGuestSpeaking()) _uiState.update { it.copy(floorState = FloorState.Idle) }
+    }
+
+    fun askGuestConfirmation(candidateName: String, forChildPoem: Boolean = false) {
+        _uiState.update { it.copy(floorState = FloorState.ConfirmingGuest(candidateName, forChildPoem)) }
+        say("А это вы, $candidateName? Хотите взять слово? Я вас правильно понял?", "Подтверждение гостя")
     }
 
     fun startChildPoemRecording() {
+        if (isGuestSpeaking()) return
         val kids = _uiState.value.guests.filter { it.isChild && it.isPresent }
         if (kids.size == 1) {
             confirmGuestFloor(kids.first().name, isChildPoem = true)
@@ -394,7 +549,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             // Multiple kids or no child named yet -> let adult moderator pick who recites!
             _uiState.update {
                 it.copy(
-                    floorState = FloorState.AskingOpenFloor,
+                    floorState = FloorState.AskingOpenFloor(forChildPoem = true),
                     extrasStatus = "🎅 Взрослый модератор: выберите ребёнка, кто сейчас читает стих Деду Морозу"
                 )
             }
@@ -409,45 +564,60 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun confirmGuestFloor(guestName: String, isChildPoem: Boolean = false) {
-        skazClient.stop()
-        if (_uiState.value.isMusicPlaying) {
-            skazClient.setBackgroundMusicVolume(0.10f)
-            cloudMusic.setPlexBackgroundVolume(0.10f)
+        val forPoem = isChildPoem || when (val floor = _uiState.value.floorState) {
+            is FloorState.AskingOpenFloor -> floor.forChildPoem
+            is FloorState.ConfirmingGuest -> floor.forChildPoem
+            else -> false
         }
-        val state = _uiState.value
-        val matchedGuest = state.guests.firstOrNull { it.name.equals(guestName, ignoreCase = true) }
-        val isChild = isChildPoem || matchedGuest?.isChild == true || state.plan.mode == PartyMode.KIDS
-        val autoRec = state.autoRecordToastVideo
+        val isChild = forPoem || isChildGuest(guestName)
+        giveFloor(
+            guestName = guestName,
+            isChild = isChild,
+            announcement = if (isChild) {
+                "Ой, молодец, $guestName! Дедушка Мороз внимательно слушает твой стишок — начинай!"
+            } else {
+                "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю."
+            },
+            preSfxId = if (isChild) ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME else null,
+            source = if (isChild) "Стих Деду Морозу" else "Слово гостю"
+        )
+    }
+
+    private fun isChildGuest(name: String): Boolean {
+        val st = _uiState.value
+        val guest = st.guests.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        return guest?.isChild ?: (st.plan.mode == PartyMode.KIDS)
+    }
+
+    private fun giveFloor(guestName: String, isChild: Boolean, announcement: String, preSfxId: String?, source: String) {
+        interruptHostNow()
+        val record = _uiState.value.isLive && _uiState.value.autoRecordToastVideo
         _uiState.update {
             it.copy(
-                floorState = FloorState.GuestSpeaking(guestName),
+                floorState = FloorState.GuestSpeaking(guestName, isChildPoem = isChild),
                 cameraZoomRatio = 2f, // Auto-focus / optical zoom 2x on the speaker!
-                isRecordingToastVideo = autoRec,
-                extrasStatus = if (autoRec) {
+                isRecordingToastVideo = record,
+                extrasStatus = if (record) {
                     if (isChild) "🎅 Запись стишка ($guestName) под присмотром взрослого + зум 2x"
                     else "🎥 Авто-запись видео тоста ($guestName) + зум 2x"
                 } else it.extrasStatus
             )
         }
+        applyMusicVolume()
+        if (externalPlayerActive) cloudMusic.pauseExternalCloudPlayer()
         speakAndLog(
-            text = if (isChild) {
-                "Ой, молодец, $guestName! Дедушка Мороз внимательно слушает твой стишок — начинай!"
-            } else {
-                "Отлично, $guestName, слово ваше! Я замолкаю и не перебиваю."
-            },
+            text = announcement,
             voiceId = if (isChild) ru.tamada.ipc.IpcConstants.Voices.DED_MOROZ else ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = if (isChild) ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME else null,
+            preSfxId = preSfxId,
             postSfxId = null,
-            source = if (isChild) "Стих Деду Морозу" else "Слово гостю"
+            source = source
         )
     }
 
     fun finishGuestFloorAndThank() {
         val speaking = _uiState.value.floorState as? FloorState.GuestSpeaking ?: return
         val name = speaking.guestName
-        val stateNow = _uiState.value
-        val matchedGuest = stateNow.guests.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        val isChild = matchedGuest?.isChild == true || stateNow.plan.mode == PartyMode.KIDS
+        val isChild = speaking.isChildPoem
 
         if (isChild) {
             skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME, 0.95f)
@@ -457,20 +627,20 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             skazClient.playSfx(ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK, 0.95f)
             skazClient.playSfxByQuery("clinking wine glasses cheers applause laughter", 0.9f)
         }
-        if (stateNow.isMusicPlaying) {
-            skazClient.setBackgroundMusicVolume(0.55f)
-            cloudMusic.setPlexBackgroundVolume(0.65f)
-        }
         _uiState.update { state ->
             state.copy(
                 floorState = FloorState.Idle,
                 isRecordingToastVideo = false, // Stop & save video automatically!
                 cameraZoomRatio = 1f,          // Return smoothly to wide table view!
                 guests = state.guests.map { g ->
-                    if (g.name.equals(name, ignoreCase = true)) g.copy(toastsCount = g.toastsCount + 1) else g
+                    if (!isChild && g.name.equals(name, ignoreCase = true)) g.copy(toastsCount = g.toastsCount + 1) else g
                 }
             )
         }
+        if (!isChild) countToastDrinks()
+        applyMusicVolume()
+        if (externalPlayerActive && _uiState.value.isMusicPlaying) cloudMusic.resumeExternalCloudPlayer()
+        persistActiveEvent()
         speakAndLog(
             text = if (isChild) {
                 "Браво, $name! Какой чудесный стишок! Дедушка Мороз в восторге — держи заслуженные аплодисменты!"
@@ -482,6 +652,21 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             postSfxId = if (isChild) ru.tamada.ipc.IpcConstants.Sfx.MAGIC_CHIME else ru.tamada.ipc.IpcConstants.Sfx.LAUGHTER,
             source = if (isChild) "Браво от Деда Мороза" else "Благодарность + SFX"
         )
+    }
+
+    /** A toast was made, by a guest or by the host: the next scheduled one is counted from now. */
+    private fun countToastDrinks() {
+        lastToastAtMs = System.currentTimeMillis()
+        _uiState.update { state ->
+            val drinkers = state.guests.count { it.isPresent && !it.isChild && it.drinksAlcohol && it.mood != GuestMood.AWAY }
+            state.copy(
+                plan = state.plan.copy(
+                    drinks = state.plan.drinks.mapIndexed { idx, d ->
+                        if (idx == 0) d.copy(consumedServings = d.consumedServings + drinkers) else d
+                    }
+                )
+            )
+        }
     }
 
     fun setAutoRecordToastVideo(enabled: Boolean) {
@@ -511,35 +696,107 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleBackgroundMusic() {
-        val playing = _uiState.value.isMusicPlaying
-        if (playing) {
-            skazClient.stopBackgroundMusic()
-            cloudMusic.stopPlexBackground()
-            cloudMusic.pauseExternalCloudPlayer()
-            _uiState.update { it.copy(isMusicPlaying = false) }
-        } else {
-            val sc = _uiState.value.plan.scenario
-            val moodQuery = when {
-                sc.occasion == ru.tamada.app.domain.PartyOccasion.KIDS_PARTY ->
-                    ru.tamada.ipc.IpcConstants.MusicMoods.KIDS_FUN
-                sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.CALM ->
-                    ru.tamada.ipc.IpcConstants.MusicMoods.COZY_FESTIVE
-                sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.ENERGETIC && sc.allowMusicAndDance ->
-                    ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY
-                else ->
-                    ru.tamada.ipc.IpcConstants.MusicMoods.JOYFUL_PARTY
+        if (_uiState.value.isMusicPlaying) {
+            stopMusic()
+            return
+        }
+        val sc = _uiState.value.plan.scenario
+        val moodQuery = when {
+            sc.occasion == ru.tamada.app.domain.PartyOccasion.KIDS_PARTY ->
+                ru.tamada.ipc.IpcConstants.MusicMoods.KIDS_FUN
+            sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.CALM ->
+                ru.tamada.ipc.IpcConstants.MusicMoods.COZY_FESTIVE
+            sc.atmosphere == ru.tamada.app.domain.PartyAtmosphere.ENERGETIC && sc.allowMusicAndDance ->
+                ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY
+            else ->
+                ru.tamada.ipc.IpcConstants.MusicMoods.JOYFUL_PARTY
+        }
+        startMoodMusic(moodQuery, MusicVolume.DEFAULT)
+    }
+
+    /**
+     * Starts background music from a source that can play without leaving the app: Skaz, otherwise Plex.
+     * @return false when neither is available, so nobody is told about music that will not sound.
+     */
+    private fun startMoodMusic(mood: String, volume: Float): Boolean {
+        stopMusic()
+        musicTargetVolume = volume
+        val st = _uiState.value
+        return when {
+            st.skazState == IpcConnectionState.CONNECTED -> {
+                skazClient.playBackgroundMusic(mood, volume)
+                _uiState.update { it.copy(isMusicPlaying = true) }
+                applyMusicVolume()
+                true
             }
-            skazClient.playBackgroundMusic(moodQuery, 0.55f)
-            _uiState.update { it.copy(isMusicPlaying = true) }
+            st.plexServerUrl.isNotBlank() && st.plexToken.isNotBlank() -> {
+                playPlexMood(mood)
+                true
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(extrasStatus = "🎵 Нет источника фоновой музыки: установите Skaz или укажите Plex в ⚙️ Настройках")
+                }
+                false
+            }
         }
     }
 
-    fun selectGameCategory(category: GameCategory?) {
+    private fun playPlexMood(mood: String) {
+        plexMood = mood
+        viewModelScope.launch {
+            val res = playPlex(mood)
+            if (res.cancelled) return@launch
+            _uiState.update {
+                it.copy(
+                    isMusicPlaying = res.started,
+                    extrasStatus = if (res.started) "🟠 Plex играет в фоне: ${res.trackTitle}" else "⚠️ Plex: ${res.errorMessage}"
+                )
+            }
+            applyMusicVolume()
+        }
+    }
+
+    private suspend fun playPlex(query: String): PlexPlayResult {
+        val st = _uiState.value
+        return cloudMusic.searchAndPlayPlexInBackground(
+            serverUrl = st.plexServerUrl,
+            token = st.plexToken,
+            query = query,
+            volume = MusicVolume.effective(musicTargetVolume, st.isSpeaking, isGuestSpeaking())
+        )
+    }
+
+    private fun stopMusic() {
+        danceStartedAtMs = 0L
+        plexMood = null
+        skazClient.stopBackgroundMusic()
+        cloudMusic.stopPlexBackground()
+        if (externalPlayerActive) cloudMusic.pauseExternalCloudPlayer()
+        externalPlayerActive = false
+        _uiState.update { it.copy(isMusicPlaying = false) }
+    }
+
+    private fun applyMusicVolume() {
+        val st = _uiState.value
+        if (!st.isMusicPlaying) return
+        val level = MusicVolume.effective(musicTargetVolume, st.isSpeaking, isGuestSpeaking())
+        skazClient.setBackgroundMusicVolume(level)
+        cloudMusic.setPlexBackgroundVolume(level)
+    }
+
+    private fun availableCards(category: GameCategory?): List<GameCard> {
         val state = _uiState.value
-        val allow18 = state.plan.scenario.isAdult18Plus
-        val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
-            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        val cards = PartyGamesCatalog.filtered(category, allow18, soloOnly = isSolo, extraCards = customGamesStorage.loadAll())
+        return PartyGamesCatalog.filtered(
+            category,
+            allow18Plus = state.plan.scenario.safeFor(state.guests).isAdult18Plus,
+            soloOnly = isSoloEvening(state),
+            extraCards = customGamesStorage.loadAll()
+        )
+    }
+
+    fun selectGameCategory(category: GameCategory?) {
+        val cards = availableCards(category)
         val next = cards.firstOrNull { it.id !in playedGameCardIds } ?: cards.firstOrNull()
         _uiState.update {
             it.copy(
@@ -553,17 +810,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun nextGameCard() {
         val state = _uiState.value
         state.activeGameCard?.let { playedGameCardIds.add(it.id) }
-        val allow18 = state.plan.scenario.isAdult18Plus
-        val isSolo = state.plan.mode == PartyMode.SOLO_COMPANION ||
-            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        val pool = PartyGamesCatalog.filtered(state.selectedGameCategory, allow18, soloOnly = isSolo, extraCards = customGamesStorage.loadAll())
+        val pool = availableCards(state.selectedGameCategory)
         var unplayed = pool.filter { it.id !in playedGameCardIds }
         if (unplayed.isEmpty()) {
             playedGameCardIds.clear()
-            unplayed = pool
+            unplayed = pool.filter { it.id != state.activeGameCard?.id }.ifEmpty { pool }
         }
-        val next = unplayed.randomOrNull()
-        _uiState.update { it.copy(activeGameCard = next, showGameAnswer = false) }
+        _uiState.update { it.copy(activeGameCard = unplayed.randomOrNull(), showGameAnswer = false) }
     }
 
     fun setUseWikipediaFacts(enabled: Boolean) {
@@ -580,7 +833,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     offlinePackStatus = if (res != null) {
                         "📖 Загружена книга «${res.fileName}» (${res.chunksCount} фрагментов фактов)"
                     } else {
-                        "⚠️ Не удалось прочитать файл (поддерживаются .txt и .md в UTF-8)"
+                        "⚠️ Не удалось прочитать файл (поддерживаются .txt и .md)"
                     }
                 )
             }
@@ -654,9 +907,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun generateFlightCruiseMegaPack() {
         if (_uiState.value.isGeneratingGameRound) return
         val state = _uiState.value
-        val isSolo = state.plan.mode == ru.tamada.app.domain.PartyMode.SOLO_COMPANION ||
-            state.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
-        val allow18 = state.plan.scenario.isAdult18Plus
+        val isSolo = isSoloEvening(state)
+        val allow18 = state.plan.scenario.safeFor(state.guests).isAdult18Plus
         val categories = GameCategory.entries.filter { cat ->
             (!isSolo || cat.soloFriendly) &&
                 (allow18 || cat != GameCategory.DRINKING_GAMES)
@@ -668,8 +920,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     private fun launchChunkedOfflineGeneration(plan: List<Pair<GameCategory, Int>>) {
         val totalTarget = plan.sumOf { it.second }.coerceAtLeast(1)
         val state = _uiState.value
-        val cfg = state.llmConfig
-        val sc = state.plan.scenario
+        val sc = state.plan.scenario.safeFor(state.guests)
         val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
         val langNote = if (langs.size > 1) {
             val tags = langs.joinToString(" / ") { "[${it.code.uppercase()}] ..." }
@@ -743,17 +994,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     val usr = "Придумай $chunkSize свежих, простых и увлекательных раундов для игры «${category.titleRu}» " +
                         "(повод: ${sc.occasion.titleRu}).$avoidHint$factsBlock"
 
-                    val reply: String? = when (cfg.provider) {
-                        LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                        LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
-                            is LlmResult.Success -> res.text
-                            is LlmResult.Error -> null
-                        }
-                        else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 1600)) {
-                            is LlmResult.Success -> res.text
-                            is LlmResult.Error -> null
-                        }
-                    }
+                    // 20 rounds take about 2000 tokens in one language, and every extra language adds as much again.
+                    val reply = askLlm(sys, usr, maxTokens = (2500 * langs.size).coerceAtMost(8000))
 
                     if (reply == null) {
                         // Network or LLM error — keep everything already saved!
@@ -772,16 +1014,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         return@launch
                     }
 
-                    val parsed = reply.lines()
-                        .map { it.trim().trimStart('-', '*', '•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')').trim() }
-                        .filter { it.length > 10 }
-                        .map { line ->
-                            val parts = line.split("|")
+                    val parsed = RoundParser.parsePack(reply)
+                        .filter { round -> recentPrompts.none { it.equals(round.prompt, ignoreCase = true) } }
+                        .map { round ->
                             GameCard(
                                 id = "pack_${System.currentTimeMillis()}_${fairRandom.nextInt(100000)}",
                                 category = category,
-                                prompt = parts[0].trim(),
-                                answerOrHint = parts.getOrNull(1)?.trim()?.ifBlank { null },
+                                prompt = round.prompt,
+                                answerOrHint = round.answer,
                                 isAdult18Plus = sc.isAdult18Plus
                             )
                         }
@@ -810,7 +1050,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     customOfflineGamesCount = finalTotal,
                     activeGameCard = firstCard ?: it.activeGameCard,
                     showGameAnswer = false,
-                    offlinePackStatus = "✅ Готово в дорогу! Добавлено +$generatedSoFar раундов (всего в офлайн-запасе: $finalTotal)"
+                    offlinePackStatus = if (anySuccess) {
+                        "✅ Готово в дорогу! Добавлено +$generatedSoFar раундов (всего в офлайн-запасе: $finalTotal)"
+                    } else {
+                        "⚠️ ИИ ответил не по формату — ни одного раунда не сохранено. Попробуйте другую модель в ⚙️ Настройках"
+                    }
                 )
             }
         }
@@ -868,17 +1112,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun resetGameScoreboard() {
         val presentNames = _uiState.value.guests.filter { it.isPresent }.map { it.name }
         _uiState.update { st ->
-            val players = buildPlayerList(st.scoreboard.playerCount, presentNames)
-            st.copy(
-                scoreboard = st.scoreboard.copy(
-                    players = players,
-                    currentPlayerIndex = 0,
-                    playerScores = emptyMap(),
-                    teamScore = 0,
-                    phoneScore = 0,
-                    roundsPlayed = 0
-                )
-            )
+            st.copy(scoreboard = st.scoreboard.fresh(buildPlayerList(st.scoreboard.playerCount, presentNames)))
         }
     }
 
@@ -897,37 +1131,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         return List(count.coerceAtLeast(1)) { idx ->
             guestNames.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Игрок ${idx + 1}"
         }
-    }
-
-    private fun recordGameVerdict(verdict: AnswerVerdict): Boolean {
-        var reachedEnd = false
-        _uiState.update { st ->
-            val sb = st.scoreboard
-            val nextRounds = sb.roundsPlayed + 1
-            reachedEnd = nextRounds >= sb.targetRounds
-            val updatedSb = when (sb.mode) {
-                GameCompetitionMode.TEAM_VS_PHONE -> sb.copy(
-                    teamScore = if (verdict == AnswerVerdict.CORRECT) sb.teamScore + 1 else sb.teamScore,
-                    phoneScore = if (verdict == AnswerVerdict.WRONG) sb.phoneScore + 1 else sb.phoneScore,
-                    roundsPlayed = nextRounds
-                )
-                GameCompetitionMode.INDIVIDUAL_TURNS -> {
-                    val active = sb.activePlayerName
-                    val updatedScores = sb.playerScores.toMutableMap()
-                    if (verdict == AnswerVerdict.CORRECT) {
-                        updatedScores[active] = (updatedScores[active] ?: 0) + 1
-                    }
-                    val nextIdx = if (sb.players.isNotEmpty()) (sb.currentPlayerIndex + 1) % sb.players.size else 0
-                    sb.copy(
-                        playerScores = updatedScores,
-                        currentPlayerIndex = nextIdx,
-                        roundsPlayed = nextRounds
-                    )
-                }
-            }
-            st.copy(scoreboard = updatedSb)
-        }
-        return reachedEnd
     }
 
     // === Voice Battleship 5x5 ===
@@ -986,6 +1189,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 val translatedAnswer = card.answerOrHint?.let { ans ->
                     translateTextToPartyLanguages(ans, langs) ?: ans
                 }
+                // The table may have moved on to another card while this one was being translated.
+                if (_uiState.value.activeGameCard?.id != card.id) return@launch
                 val updated = card.copy(prompt = translatedPrompt, answerOrHint = translatedAnswer)
                 _uiState.update { it.copy(activeGameCard = updated) }
                 speakAndLog(
@@ -1020,6 +1225,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (needsTranslation) {
             viewModelScope.launch {
                 val translated = translateTextToPartyLanguages(answer, langs) ?: answer
+                if (_uiState.value.activeGameCard?.id != card.id) return@launch
                 _uiState.update { st ->
                     st.copy(activeGameCard = st.activeGameCard?.copy(answerOrHint = translated))
                 }
@@ -1047,30 +1253,18 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         text: String,
         langs: List<ru.tamada.app.domain.PartyLanguage>
     ): String? {
-        val cfg = _uiState.value.llmConfig
         val fmt = langs.joinToString(" / ") { "[${it.code.uppercase()}] перевод на ${it.promptName}" }
         val sys = "Ты синхронный переводчик ведущего вечеринки. Верни переданный текст на всех языках компании в одну строку строго в формате: $fmt. Без лишних пояснений."
-        return when (cfg.provider) {
-            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, text)
-            LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, text, ReasoningEffort.NONE)) {
-                is LlmResult.Success -> res.text
-                is LlmResult.Error -> null
-            }
-            else -> when (val res = openAiClient.generate(cfg, sys, text, maxTokens = 260)) {
-                is LlmResult.Success -> res.text
-                is LlmResult.Error -> null
-            }
-        }
+        return askLlm(sys, text, maxTokens = (160 + text.length * langs.size).coerceAtMost(2000), temperature = 0.3)
     }
 
     fun generateAiGameRound() {
         if (_uiState.value.isGeneratingGameRound) return
         val state = _uiState.value
         val category = state.selectedGameCategory ?: GameCategory.TRUTH_OR_FAKE
-        val cfg = state.llmConfig
         viewModelScope.launch {
             _uiState.update { it.copy(isGeneratingGameRound = true) }
-            val sc = state.plan.scenario
+            val sc = state.plan.scenario.safeFor(state.guests)
             val langs = sc.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
             val langInstruction = if (langs.size > 1) {
                 "Мультиязычная компания (${langs.joinToString(", ") { it.promptName }}): напиши задание коротко на всех этих языках! "
@@ -1086,27 +1280,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val usr = "Придумай один свежий короткий раунд для игры «${category.titleRu}». " +
                 "Повод: ${sc.occasion.titleRu}, атмосфера: ${sc.atmosphere.titleRu}."
 
-            val reply: String? = when (cfg.provider) {
-                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, cfg.reasoningEffort)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 160)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-            }
+            val reply = askLlm(sys, usr, maxTokens = 400 * langs.size, effort = state.llmConfig.reasoningEffort)
 
             if (reply != null) {
-                val parts = reply.split("\n").map { it.trim() }.filter { it.isNotBlank() }
-                val promptLine = parts.firstOrNull() ?: reply
-                val answerLine = parts.drop(1).joinToString(" ").removePrefix("Ответ:").trim().ifBlank { null }
+                val round = RoundParser.parseSingle(reply)
                 val aiCard = GameCard(
                     id = "ai_${System.currentTimeMillis()}",
                     category = category,
-                    prompt = promptLine,
-                    answerOrHint = answerLine,
+                    prompt = round.prompt,
+                    answerOrHint = round.answer,
                     isAdult18Plus = sc.isAdult18Plus
                 )
                 _uiState.update {
@@ -1117,7 +1299,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } else {
-                _uiState.update { it.copy(isGeneratingGameRound = false) }
+                _uiState.update {
+                    it.copy(
+                        isGeneratingGameRound = false,
+                        offlinePackStatus = "⚠️ ИИ не ответил — открыли карточку из встроенного запаса"
+                    )
+                }
                 nextGameCard()
             }
         }
@@ -1164,111 +1351,76 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Handles voice commands & spoken game answers (both from Raya STT and the Games mic button).
      */
-    fun handleVoiceGameCommand(rawText: String, speakerName: String? = null): Boolean {
-        val text = rawText.lowercase().trim()
-        if (text.isEmpty()) return false
-
+    fun handleVoiceGameCommand(rawText: String, asAnswer: Boolean = false): Boolean {
         // Voice Battleship coordinate firing (e.g., "Б3", "А1", "Д5") when a match is active
         if (_uiState.value.battleship.active && _uiState.value.battleship.winner == null) {
-            val coord = VoiceBattleshipEngine.parseCoordinate(text)
+            val coord = VoiceBattleshipEngine.parseCoordinate(rawText)
             if (coord != null) {
                 fireBattleshipAt(coord.first, coord.second)
                 return true
             }
         }
-
-        when {
-            text.contains("два кубика") || text.contains("2 кубика") || text.contains("кубики") -> {
-                rollDice(2)
-                return true
-            }
-            text.contains("кубик") || text.contains("кость") -> {
-                rollDice(1)
-                return true
-            }
-            text.contains("монет") || text.contains("орёл") || text.contains("орел") || text.contains("решк") -> {
-                flipCoin()
-                return true
-            }
-            text.contains("следующ") || text.contains("дальше") || text.contains("новый вопрос") -> {
+        when (VoiceIntents.gameCommand(rawText, asAnswer)) {
+            VoiceGameCommand.ROLL_ONE -> rollDice(1)
+            VoiceGameCommand.ROLL_TWO -> rollDice(2)
+            VoiceGameCommand.FLIP_COIN -> flipCoin()
+            VoiceGameCommand.NEXT_CARD -> {
                 nextGameCard()
                 speakActiveGameCard()
-                return true
             }
-            text.contains("сдаюсь") || text.contains("какой ответ") || text.contains("скажи ответ") -> {
-                revealAndSpeakGameAnswer()
-                return true
-            }
+            VoiceGameCommand.REVEAL_ANSWER -> revealAndSpeakGameAnswer()
+            null -> return false
         }
-        return false
+        return true
     }
 
     fun submitSpokenGameAnswer(
         spokenText: String,
         spokenLang: ru.tamada.app.domain.PartyLanguage? = null
     ) {
-        if (handleVoiceGameCommand(spokenText)) return
+        if (spokenText.isBlank() || handleVoiceGameCommand(spokenText, asAnswer = true)) return
         val card = _uiState.value.activeGameCard ?: return
-        val cfg = _uiState.value.llmConfig
+        if (judgingCardId == card.id) return
+        if (_uiState.value.showGameAnswer && card.answerOrHint != null) {
+            say("Ответ на эту карточку уже прозвучал. Скажите «дальше» — и поехали!", "Игра")
+            return
+        }
         val langs = _uiState.value.plan.scenario.languages.ifEmpty { listOf(ru.tamada.app.domain.PartyLanguage.RU) }
-        _uiState.update { it.copy(showGameAnswer = true) }
+        judgingCardId = card.id
 
         viewModelScope.launch {
-            val langReplyInstruction = if (langs.size > 1) {
-                "Компания мультиязычная (${langs.joinToString(" + ") { it.promptName }}). " +
-                    "Игрок мог ответить на ЛЮБОМ из этих языков (${spokenLang?.promptName ?: "авто"}) — проверь ответ по смыслу независимо от языка! " +
-                    "Ответь коротко (1 предложение на каждый язык) на ВСЕХ языках компании: ${langs.joinToString(" / ") { "[${it.code.uppercase()}] ..." }}."
-            } else {
-                "Ответь за 1–2 живых предложения на языке ${langs.first().promptName}."
+            val judged = try {
+                askLlm(
+                    system = GameJudge.systemPrompt(card, langs),
+                    user = GameJudge.userPrompt(card, spokenText, spokenLang),
+                    maxTokens = 220 * langs.size,
+                    temperature = 0.5
+                )?.let { GameJudge.parse(it, card) } ?: GameJudge.offline(card, spokenText)
+            } finally {
+                judgingCardId = null
             }
 
-            val sys = "Ты доброжелательный, весёлый голосовой ведущий игры «${card.category.titleRu}». " +
-                "В САМОМ НАЧАЛЕ ответа поставь строго один тег: [CORRECT] если игрок ответил верно/отлично, [WRONG] если ошибся, или [NEUTRAL] если в игре нет правильного ответа. " +
-                "После тега оцени устный ответ игрока: похвали, если угадал, либо мягко с юмором подскажи правильный ответ. " +
-                "ВАЖНО: названия фильмов, книг и понятий в разных языках переводятся по-разному (например, «Крепкий орешек» = «Die Hard» = «Smrtonosná past») — засчитывай правильный ответ на ЛЮБОМ языке или в оригинале! " +
-                "Также засчитывай интернациональные ответы «Fake» / «Not Fake». $langReplyInstruction"
-            val usr = "Задание было: ${card.prompt}\n" +
-                "Эталонный ответ/подсказка: ${card.answerOrHint ?: "творческий ответ без жёсткого эталона"}\n" +
-                "Игрок ответил голосом (${spokenLang?.code?.uppercase() ?: "AUTO"}): «$spokenText»."
-
-            val rawReply: String? = when (cfg.provider) {
-                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 220)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
+            val verdict = judged.verdict
+            if (verdict != null) {
+                _uiState.update { st ->
+                    st.copy(
+                        scoreboard = st.scoreboard.afterRound(verdict),
+                        showGameAnswer = st.showGameAnswer || st.activeGameCard?.id == card.id
+                    )
                 }
             }
-
-            val (verdict, cleanReply) = if (rawReply != null) {
-                val v = when {
-                    rawReply.contains("[CORRECT]", ignoreCase = true) -> AnswerVerdict.CORRECT
-                    rawReply.contains("[WRONG]", ignoreCase = true) -> AnswerVerdict.WRONG
-                    else -> AnswerVerdict.NEUTRAL
-                }
-                val cleaned = rawReply
-                    .replace(Regex("\\[(CORRECT|WRONG|NEUTRAL)]", RegexOption.IGNORE_CASE), "")
-                    .trim()
-                v to cleaned
-            } else {
-                evaluateMultilingualOfflineAnswerWithVerdict(spokenText, card)
-            }
-
-            val finishedMatch = recordGameVerdict(verdict)
+            val board = _uiState.value.scoreboard
+            val finishedMatch = verdict != null && board.isFinished
             val scoreNote = when {
-                finishedMatch -> "\n\n" + _uiState.value.scoreboard.buildWinnerAnnouncement()
-                verdict == AnswerVerdict.CORRECT && _uiState.value.scoreboard.mode == GameCompetitionMode.TEAM_VS_PHONE ->
-                    " Очко вашей команде! (${_uiState.value.scoreboard.teamScore}:${_uiState.value.scoreboard.phoneScore})"
-                verdict == AnswerVerdict.WRONG && _uiState.value.scoreboard.mode == GameCompetitionMode.TEAM_VS_PHONE ->
-                    " Очко телефону! (${_uiState.value.scoreboard.teamScore}:${_uiState.value.scoreboard.phoneScore})"
+                finishedMatch -> "\n\n" + board.buildWinnerAnnouncement()
+                board.mode != GameCompetitionMode.TEAM_VS_PHONE -> ""
+                verdict == AnswerVerdict.CORRECT -> " Очко вашей команде! (${board.teamScore}:${board.phoneScore})"
+                verdict == AnswerVerdict.WRONG -> " Очко телефону! (${board.teamScore}:${board.phoneScore})"
                 else -> ""
             }
 
             speakAndLog(
-                text = cleanReply + scoreNote,
+                text = judged.reply + scoreNote,
                 voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
                 preSfxId = if (verdict == AnswerVerdict.CORRECT) ru.tamada.ipc.IpcConstants.Sfx.APPLAUSE else null,
                 postSfxId = if (finishedMatch) ru.tamada.ipc.IpcConstants.Sfx.FANFARE else null,
@@ -1277,50 +1429,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun evaluateMultilingualOfflineAnswerWithVerdict(
-        spokenText: String,
-        card: GameCard
-    ): Pair<AnswerVerdict, String> {
-        val lowSpoken = spokenText.lowercase().trim()
-        val ans = card.answerOrHint.orEmpty()
-        val lowAns = ans.lowercase()
-
-        // Check "not fake" / "не фейк" BEFORE "fake" / "фейк"!
-        val explicitNotFake = listOf("not fake", "не фейк", "geen fake", "kein fake", "není fake")
-            .any { lowSpoken.contains(it) }
-        val trueWords = listOf("да", "правда", "верю", "верно", "ja", "waar", "klopt", "yes", "true", "ano", "stimmt", "richtig")
-        val falseWords = listOf("нет", "ложь", "фейк", "не верю", "nee", "niet waar", "onwaar", "no", "false", "fake", "nein", "falsch", "ne")
-
-        val spokeTrue = explicitNotFake || trueWords.any { lowSpoken.contains(it) }
-        val spokeFalse = !explicitNotFake && falseWords.any { lowSpoken.contains(it) }
-        val ansFalse = listOf("фейк", "ложь", "niet waar", "onwaar", "false", "fake")
-            .any { lowAns.contains(it) } &&
-            !listOf("не фейк", "not fake").any { lowAns.contains(it) }
-        val ansTrue = !ansFalse && listOf("правда", "waar", "true", "верно", "not fake", "не фейк")
-            .any { lowAns.contains(it) }
-
-        return when {
-            (spokeTrue && ansTrue) || (spokeFalse && ansFalse) ->
-                AnswerVerdict.CORRECT to "🎉 В точку! / Correct! / Precies! «$spokenText» — $ans"
-            (spokeTrue && ansFalse) || (spokeFalse && ansTrue) ->
-                AnswerVerdict.WRONG to "😄 Почти! / Almost! / Bijna! «$spokenText» — $ans"
-            ans.isNotBlank() ->
-                AnswerVerdict.NEUTRAL to "Принято («$spokenText»)! $ans"
-            else ->
-                AnswerVerdict.CORRECT to "Принято! «$spokenText» — отличный ответ!"
-        }
-    }
-
     fun startDanceBreak() {
-        val dancers = _uiState.value.guests.filter { it.likesDancing }.map { it.name }
+        if (isGuestSpeaking()) return
+        val dancers = _uiState.value.guests.filter { it.isPresent && it.likesDancing }.map { it.name }
         val invite = if (dancers.isNotEmpty()) {
             "Друзья, объявляю танцевальную паузу! ${dancers.joinToString(", ")} — ваш выход, а кто хочет передохнуть за столом, просто наслаждается музыкой!"
         } else {
-            "Друзья, пора немного размяться! Включаю танцевальную музыку — танцуем по желанию, без принуждения!"
+            "Друзья, пора немного размяться — танцуем по желанию, без принуждения!"
         }
-        danceStartedAtMs = System.currentTimeMillis()
-        skazClient.playBackgroundMusic(ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY, 0.7f)
-        _uiState.update { it.copy(isMusicPlaying = true) }
+        if (startMoodMusic(ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY, 0.7f)) {
+            danceStartedAtMs = System.currentTimeMillis()
+        }
         speakAndLog(
             text = invite,
             voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -1333,7 +1452,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     // === Telegram Bot integration ===
 
     fun updateTelegramBotToken(token: String) {
-        val updated = _uiState.value.telegramConfig.copy(botToken = token)
+        val current = _uiState.value.telegramConfig
+        if (token.trim() == current.botToken.trim()) return
+        // Another bot counts its updates from its own number and has its own name.
+        lastTelegramUpdateId = 0L
+        val updated = current.copy(botToken = token, botUsername = null)
         telegramConfigStore.save(updated)
         _uiState.update { it.copy(telegramConfig = updated) }
     }
@@ -1404,31 +1527,40 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        val existing = _uiState.value.guests.firstOrNull {
-            it.name.equals(chat.displayName.substringBefore(" "), ignoreCase = true) ||
-                it.telegramChatId == chat.chatId
+        val guest = bindOrAddTelegramGuest(chat.chatId, chat.displayName)
+        _uiState.update { it.copy(telegramStatus = "✅ Telegram привязан к гостю ${guest.name}") }
+    }
+
+    /** The guest with this chat; otherwise the one the host already added under that name; otherwise a new card. */
+    private fun bindOrAddTelegramGuest(chatId: String, displayName: String): Guest {
+        val guests = _uiState.value.guests
+        guests.firstOrNull { it.telegramChatId == chatId }?.let { return it }
+        val firstName = displayName.substringBefore(" ").ifBlank { displayName }
+        val sameName = guests.firstOrNull {
+            it.telegramChatId == null && (it.name.equals(firstName, ignoreCase = true) || it.name.equals(displayName, ignoreCase = true))
         }
-        if (existing != null) {
-            _uiState.update { st ->
-                st.copy(
-                    guests = st.guests.map { g ->
-                        if (g.id == existing.id) g.copy(telegramChatId = chat.chatId) else g
-                    },
-                    telegramStatus = "✅ Telegram привязан к гостю ${existing.name}"
-                )
-            }
-        } else {
-            val newGuest = Guest(
-                name = chat.displayName.substringBefore(" ").ifBlank { chat.displayName },
-                telegramChatId = chat.chatId
+        val bound = sameName?.copy(telegramChatId = chatId)
+            ?: Guest(name = uniqueGuestName(firstName), telegramChatId = chatId)
+        _uiState.update { st ->
+            st.copy(
+                guests = if (sameName != null) st.guests.map { if (it.id == bound.id) bound else it } else st.guests + bound
             )
-            _uiState.update { st ->
-                st.copy(
-                    guests = st.guests + newGuest,
-                    telegramStatus = "✅ Гость ${newGuest.name} добавлен с Telegram"
-                )
-            }
         }
+        saveGuest(bound)
+        return bound
+    }
+
+    private fun saveGuest(guest: Guest) {
+        eventStorage.upsertGuestInDirectory(guest)
+        refreshGuestDirectory()
+        persistActiveEvent()
+    }
+
+    /** Toasts, scores and missions are kept by name, so two guests called Саша must differ. */
+    private fun uniqueGuestName(name: String): String {
+        val taken = _uiState.value.guests.map { it.name.lowercase() }.toSet()
+        if (name.lowercase() !in taken) return name
+        return generateSequence(2) { it + 1 }.map { "$name $it" }.first { it.lowercase() !in taken }
     }
 
     fun callGuestToTableViaTelegram(guest: Guest) {
@@ -1436,16 +1568,22 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         val token = _uiState.value.telegramConfig.botToken
         viewModelScope.launch {
             val msg = "👋 ${guest.name}, Тамада на связи! Возвращайся к столу — мы тебя ждём, сейчас будет весело!"
-            val res = telegramClient.sendMessage(token, chatId, msg)
-            val status = if (res.isSuccess) "✈️ Позвали ${guest.name} в Telegram!" else "❌ ${res.exceptionOrNull()?.message}"
-            _uiState.update { it.copy(telegramStatus = status) }
-            val feedItem = HostFeedItem(
-                voiceId = "telegram",
-                preSfxId = null,
-                text = "✈️ Отправлено в Telegram (${guest.name}): «Возвращайся к столу!»",
-                source = "Telegram Bot"
-            )
-            _uiState.update { it.copy(feed = listOf(feedItem) + it.feed.take(29)) }
+            telegramClient.sendMessage(token, chatId, msg).onSuccess {
+                val feedItem = HostFeedItem(
+                    voiceId = "telegram",
+                    preSfxId = null,
+                    text = "✈️ Отправлено в Telegram (${guest.name}): «Возвращайся к столу!»",
+                    source = "Telegram Bot"
+                )
+                _uiState.update {
+                    it.copy(
+                        telegramStatus = "✈️ Позвали ${guest.name} в Telegram!",
+                        feed = listOf(feedItem) + it.feed.take(29)
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(telegramStatus = "❌ ${err.message}") }
+            }
         }
     }
 
@@ -1481,8 +1619,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun toggleTelegramOnboarding() {
         if (_uiState.value.isTelegramOnboardingActive) {
-            telegramOnboardingJob?.cancel()
-            telegramOnboardingJob = null
+            // The same job also serves the buttons of a live party, so it ends by itself when nobody needs it.
             _uiState.update {
                 it.copy(
                     isTelegramOnboardingActive = false,
@@ -1494,7 +1631,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         val token = _uiState.value.telegramConfig.botToken.trim()
         if (token.isEmpty()) {
-            _uiState.update { it.copy(telegramStatus = "❌ Сначала введите токен бота на вкладке «План»") }
+            _uiState.update { it.copy(telegramStatus = "❌ Сначала введите токен бота в ⚙️ Настройках") }
             return
         }
 
@@ -1509,28 +1646,57 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun ensureTelegramBotPollingIfConfigured() {
-        val token = _uiState.value.telegramConfig.botToken.trim()
-        if (token.isEmpty()) return
+        if (_uiState.value.telegramConfig.botToken.isBlank()) return
         if (telegramOnboardingJob?.isActive == true) return
+        telegramPollingSinceMs = System.currentTimeMillis()
         telegramOnboardingJob = viewModelScope.launch {
+            var failures = 0
             while (_uiState.value.isTelegramOnboardingActive ||
                 _uiState.value.telegramLotteryActive ||
                 _uiState.value.isLive
             ) {
-                val res = telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
-                res.onSuccess { updates ->
-                    for (upd in updates) {
-                        if (upd.updateId > lastTelegramUpdateId) {
-                            lastTelegramUpdateId = upd.updateId
-                        }
-                        if (handleTelegramGameCommands(token, upd)) continue
-                        if (!upd.isGroup && _uiState.value.isTelegramOnboardingActive) {
-                            handleTelegramOnboardingUpdate(token, upd)
+                // Read every time: the host may correct the token in the middle of the party.
+                val token = _uiState.value.telegramConfig.botToken.trim()
+                telegramClient.pollUpdates(token, lastTelegramUpdateId + 1)
+                    .onSuccess { poll ->
+                        failures = 0
+                        if (token != _uiState.value.telegramConfig.botToken.trim()) return@onSuccess
+                        lastTelegramUpdateId = maxOf(lastTelegramUpdateId, poll.lastUpdateId)
+                        for (upd in poll.updates) {
+                            try {
+                                handleTelegramUpdate(token, upd)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Telegram update ${upd.updateId} failed", e)
+                            }
                         }
                     }
-                }
+                    .onFailure { err ->
+                        failures++
+                        if (failures == 3) {
+                            _uiState.update { it.copy(telegramStatus = "⚠️ Telegram-бот не отвечает: ${err.message}") }
+                        }
+                    }
                 delay(2800L)
             }
+        }
+    }
+
+    private suspend fun handleTelegramUpdate(token: String, upd: TelegramIncomingUpdate) {
+        // Telegram keeps updates for a day: yesterday's «Хочу сказать тост» must not fire tonight.
+        val isStale = upd.sentAtMs in 1 until telegramPollingSinceMs - 5 * 60_000L
+        if (!isStale && handleTelegramGameCommands(token, upd)) return
+        if (upd.isGroup) return
+        if (_uiState.value.isTelegramOnboardingActive) {
+            handleTelegramOnboardingUpdate(token, upd)
+        } else if (!isStale && upd.text?.startsWith("/start") == true) {
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "Привет! Я Тамада 🎉 Кнопки ниже работают весь вечер. Чтобы попасть в список гостей, попросите хозяина включить приём гостей и нажмите /start ещё раз.",
+                withPartyKeyboard = true
+            )
         }
     }
 
@@ -1540,6 +1706,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(telegramStatus = "❌ Сначала введите токен бота в ⚙️ Настройках") }
             return
         }
+        diceRollers.clear()
         _uiState.update {
             it.copy(
                 telegramLotteryActive = true,
@@ -1613,10 +1780,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun handleTelegramGameCommands(
         token: String,
-        upd: ru.tamada.app.telegram.TelegramIncomingUpdate
+        upd: TelegramIncomingUpdate
     ): Boolean {
-        val name = upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
+        val sender = _uiState.value.guests.firstOrNull { it.telegramChatId == upd.senderId }
+        val name = sender?.name ?: upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
         val txt = upd.text?.lowercase()?.trim().orEmpty()
+
+        if (upd.text?.trim() in TelegramBotClient.MENU_BUTTONS || txt.startsWith("/")) {
+            pendingCustomMusicPromptChats.remove(upd.chatId)
+            pendingPrivateQuestionTarget.remove(upd.chatId)
+            pendingGuestDmTarget.remove(upd.chatId)
+        }
 
         // Native Telegram animated dice 🎲 or button "🎲 Бросить кубик" / /dice
         if (upd.diceValue != null ||
@@ -1625,26 +1799,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             txt == "кубик" ||
             txt == "кубики"
         ) {
-            val value = upd.diceValue ?: run {
-                // Send native 3D animated dice in Telegram and get its fair value!
-                val animated = telegramClient.sendAnimatedDice(token, upd.chatId, "🎲")
-                delay(2800L) // let the 3D dice animation finish rolling in Telegram!
-                animated.getOrElse { fairRandom.nextInt(6) + 1 }
-            }
-            val updatedRolls = _uiState.value.telegramDiceRolls.toMutableMap().apply { put(name, value) }
-            _uiState.update {
-                it.copy(
-                    telegramDiceRolls = updatedRolls,
-                    telegramStatus = "🎲 $name выбросил $value (${updatedRolls.size} уч.)"
-                )
-            }
-            val board = updatedRolls.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key}: ${it.value}" }
-            telegramClient.sendMessage(
-                token,
-                upd.chatId,
-                "🎲 $name: выпало $value!\n📊 Таблица: $board",
-                withPartyKeyboard = true
-            )
+            handleTelegramDice(token, upd, name)
             return true
         }
 
@@ -1660,6 +1815,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (txt == TelegramBotClient.BTN_TOAST.lowercase() || txt.startsWith("/toast")) {
+            floorRefusal()?.let { reason ->
+                telegramClient.sendMessage(token, upd.chatId, reason, withPartyKeyboard = true)
+                return true
+            }
             announceGuestWantsToast(name)
             telegramClient.sendMessage(
                 token,
@@ -1671,6 +1830,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (txt == TelegramBotClient.BTN_GAME.lowercase()) {
+            floorRefusal()?.let { reason ->
+                telegramClient.sendMessage(token, upd.chatId, reason, withPartyKeyboard = true)
+                return true
+            }
             nextGameCard()
             speakActiveGameCard()
             val cardPrompt = _uiState.value.activeGameCard?.prompt ?: "Новая игра запущена!"
@@ -1685,6 +1848,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         // === Moderated Music Request via Telegram Bot (Anti-Spam + Moderator Approval!) ===
         if (!upd.isGroup && (txt.startsWith("/approve") || txt.startsWith("/reject"))) {
+            if (sender?.isDj != true && sender?.isModerator != true) {
+                telegramClient.sendMessage(token, upd.chatId, "🎧 Заявки одобряют только диджей и модератор.", withPartyKeyboard = true)
+                return true
+            }
             val isApprove = txt.startsWith("/approve")
             val num = txt.substringAfter(" ", "").trim().toIntOrNull()
             val targetReq = if (num != null) {
@@ -1708,6 +1875,10 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (txt == TelegramBotClient.BTN_MUSIC.lowercase() || txt == "/music") {
+            if (upd.isGroup) {
+                telegramClient.sendMessage(token, upd.chatId, "🎵 Музыку заказывают в личке — откройте чат со мной.")
+                return true
+            }
             val lastMs = lastMusicRequestByChatMs[upd.chatId] ?: 0L
             val hasPending = _uiState.value.pendingMusicRequests.any { it.guestChatId == upd.chatId }
             if (hasPending || (System.currentTimeMillis() - lastMs) < 300_000L) {
@@ -1798,12 +1969,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         // Quick guest-to-guest reply: "/dm Имя текст"
         if (!upd.isGroup && txt.startsWith("/dm ")) {
-            val rest = upd.text.orEmpty().removePrefix("/dm ").trim()
-            val targetName = rest.substringBefore(" ").trim()
-            val dmBody = rest.substringAfter(" ", "").trim()
-            val recipient = _uiState.value.guests.firstOrNull {
-                it.isPresent && it.telegramChatId != null && it.name.equals(targetName, ignoreCase = true)
-            }
+            val rest = upd.text.orEmpty().trim().drop("/dm ".length).trim()
+            val recipient = addresseeOf(rest)
+            val dmBody = recipient?.let { rest.drop(it.name.length).trim() }.orEmpty()
             if (recipient?.telegramChatId != null && dmBody.isNotBlank()) {
                 telegramClient.sendMessage(
                     token,
@@ -1911,12 +2079,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         // Moderator replying privately to a guest: "/reply Имя текст"
         if (!upd.isGroup && txt.startsWith("/reply ")) {
-            val rest = upd.text.orEmpty().removePrefix("/reply ").trim()
-            val targetName = rest.substringBefore(" ").trim()
-            val replyBody = rest.substringAfter(" ", "").trim()
-            val recipient = _uiState.value.guests.firstOrNull {
-                it.telegramChatId != null && it.name.equals(targetName, ignoreCase = true)
+            if (sender?.isModerator != true) {
+                telegramClient.sendMessage(token, upd.chatId, "👑 Отвечать от имени модератора может только модератор.", withPartyKeyboard = true)
+                return true
             }
+            val rest = upd.text.orEmpty().trim().drop("/reply ".length).trim()
+            val recipient = addresseeOf(rest)
+            val replyBody = recipient?.let { rest.drop(it.name.length).trim() }.orEmpty()
             if (recipient?.telegramChatId != null && replyBody.isNotBlank()) {
                 telegramClient.sendMessage(
                     token,
@@ -2024,6 +2193,63 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         return false
     }
 
+    /** «Анна Мария привет» -> the guest whose whole name opens the text; the longest match wins. */
+    private fun addresseeOf(text: String): Guest? = _uiState.value.guests
+        .filter { it.telegramChatId != null && (text.equals(it.name, true) || text.startsWith("${it.name} ", true)) }
+        .maxByOrNull { it.name.length }
+
+    /** Why the table can't be interrupted right now, or null when it can. */
+    private fun floorRefusal(): String? {
+        val st = _uiState.value
+        val floor = st.floorState
+        return when {
+            !st.isLive -> "Тамада ещё не в эфире — нажмите кнопку, когда вечер начнётся 🙂"
+            floor is FloorState.GuestSpeaking -> "Сейчас слово у гостя ${floor.guestName}. Нажмите ещё раз, когда закончит 👏"
+            else -> null
+        }
+    }
+
+    private suspend fun handleTelegramDice(token: String, upd: TelegramIncomingUpdate, name: String) {
+        val inLottery = _uiState.value.telegramLotteryActive
+        if (inLottery && upd.senderId in diceRollers) {
+            val rolled = _uiState.value.telegramDiceRolls[diceRollers[upd.senderId]]
+            val already = if (rolled != null) "Вы уже бросили: $rolled" else "Ваш кубик ещё катится"
+            telegramClient.sendMessage(token, upd.chatId, "🎲 $already. Жребий честный — второй попытки нет 🙂", withPartyKeyboard = true)
+            return
+        }
+        val boardName = if (name in diceRollers.values) upd.displayName.takeIf { it !in diceRollers.values } ?: "$name ${diceRollers.size + 1}" else name
+        if (inLottery) diceRollers[upd.senderId] = boardName
+
+        // In its own coroutine: the rolling animation must not hold up everyone else's buttons.
+        viewModelScope.launch {
+            val value = upd.diceValue ?: run {
+                val animated = telegramClient.sendAnimatedDice(token, upd.chatId)
+                delay(2800L) // let the 3D dice animation finish rolling in Telegram!
+                animated.getOrElse { fairRandom.nextInt(6) + 1 }
+            }
+            if (!inLottery) {
+                telegramClient.sendMessage(token, upd.chatId, "🎲 $name: выпало $value!", withPartyKeyboard = true)
+                return@launch
+            }
+            if (!_uiState.value.telegramLotteryActive) {
+                telegramClient.sendMessage(token, upd.chatId, "🎲 Выпало $value, но жребий уже завершён.", withPartyKeyboard = true)
+                return@launch
+            }
+            _uiState.update {
+                val rolls = it.telegramDiceRolls + (boardName to value)
+                it.copy(telegramDiceRolls = rolls, telegramStatus = "🎲 $boardName: $value (${rolls.size} уч.)")
+            }
+            val board = _uiState.value.telegramDiceRolls.entries
+                .sortedByDescending { it.value }.joinToString(", ") { "${it.key}: ${it.value}" }
+            telegramClient.sendMessage(
+                token,
+                upd.chatId,
+                "🎲 $boardName: выпало $value!\n📊 Таблица: $board",
+                withPartyKeyboard = true
+            )
+        }
+    }
+
     private suspend fun deliverPrivateQuestionToModerators(
         token: String,
         guestName: String,
@@ -2075,24 +2301,19 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun handleTelegramOnboardingUpdate(
         token: String,
-        upd: ru.tamada.app.telegram.TelegramIncomingUpdate
+        upd: TelegramIncomingUpdate
     ) {
-        val firstName = upd.displayName.substringBefore(" ").ifBlank { upd.displayName }
-        var guest = _uiState.value.guests.firstOrNull { it.telegramChatId == upd.chatId }
-        if (guest == null) {
-            guest = Guest(
-                name = firstName,
-                telegramChatId = upd.chatId
-            )
-            _uiState.update { it.copy(guests = it.guests + guest) }
-        }
+        val isStart = upd.text?.startsWith("/start") == true
+        if (!isStart && upd.photoFileId == null && upd.voiceFileId == null) return
+        val guest = bindOrAddTelegramGuest(upd.chatId, upd.displayName)
+        val firstName = guest.name
 
         val samplesDir = File(appContext.filesDir, "guest_samples").apply { mkdirs() }
 
         when {
-            upd.text?.startsWith("/start") == true -> {
+            isStart -> {
                 val welcome = "Привет, $firstName! Я Тамада сегодняшнего вечера 🎉\n\n" +
-                    "Чтобы я узнавал тебя за столом по лицу и голосу:\n" +
+                    "Чтобы хозяин видел тебя в списке гостей, а я учился узнавать твой голос:\n" +
                     "1️⃣ Пришли сюда своё селфи 📸\n" +
                     "2️⃣ Запиши голосовое на ~10 секунд, прочитав вслух эту фразу:\n\n" +
                     "«Привет, Тамада! Меня зовут $firstName, сегодня отличный праздничный вечер, я рад видеть всех друзей за этим столом и готов отлично провести время!» 🎤\n\n" +
@@ -2114,6 +2335,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     val updatedGuest = _uiState.value.guests.firstOrNull { it.id == guest.id }
+                    updatedGuest?.let(::saveGuest)
                     val reply = if (updatedGuest?.voiceEnrolled == true) {
                         "🎉 Отлично, $firstName! И селфи, и голос готовы — я тебя запомнил. Увидимся за столом!"
                     } else {
@@ -2142,6 +2364,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     val updatedGuest = _uiState.value.guests.firstOrNull { it.id == guest.id }
+                    updatedGuest?.let(::saveGuest)
                     val reply = if (updatedGuest?.faceCaptured == true) {
                         "🎉 Отлично, $firstName! И голос, и селфи готовы — я тебя запомнил. Отличного вечера!"
                     } else {
@@ -2163,16 +2386,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             ?: "Новое мероприятие ${(_uiState.value.savedEvents.size + 1)}"
         val newCard = EventCard(title = title)
         eventStorage.saveEvent(newCard)
-        _uiState.update {
-            it.copy(
-                activeEventId = newCard.id,
-                eventTitle = newCard.title,
-                plan = newCard.plan,
-                guests = emptyList(),
-                savedEvents = eventStorage.loadAllEvents(),
-                eventStatusMessage = "✅ Создана новая карточка «${newCard.title}»"
-            )
-        }
+        openEvent(newCard, "✅ Создана новая карточка «${newCard.title}»")
     }
 
     fun createSoloCompanionEvent() {
@@ -2195,32 +2409,20 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             plan = soloPlan
         )
         eventStorage.saveEvent(newCard)
-        _uiState.update {
-            it.copy(
-                activeEventId = newCard.id,
-                eventTitle = newCard.title,
-                plan = newCard.plan,
-                guests = emptyList(),
-                savedEvents = eventStorage.loadAllEvents(),
-                eventStatusMessage = "🌙 Создан режим собеседника для уютного вечера"
-            )
-        }
+        openEvent(newCard, "🌙 Создан режим собеседника для уютного вечера")
     }
 
     fun deleteEvent(eventId: String) {
+        val wasActive = eventId == _uiState.value.activeEventId
+        if (wasActive && _uiState.value.isLive) stopParty()
         eventStorage.deleteEvent(eventId)
-        val remaining = eventStorage.loadAllEvents()
-        val fallback = remaining.firstOrNull() ?: EventCard().also { eventStorage.saveEvent(it) }
-        val finalEvents = eventStorage.loadAllEvents()
-        _uiState.update {
-            it.copy(
-                activeEventId = fallback.id,
-                eventTitle = fallback.title,
-                plan = fallback.plan,
-                guests = fallback.guests,
-                savedEvents = finalEvents,
-                eventStatusMessage = "🗑 Мероприятие удалено"
-            )
+        if (wasActive) {
+            val next = eventStorage.loadAllEvents().firstOrNull() ?: EventCard().also { eventStorage.saveEvent(it) }
+            openEvent(next, "🗑 Мероприятие удалено")
+        } else {
+            _uiState.update {
+                it.copy(savedEvents = eventStorage.loadAllEvents(), eventStatusMessage = "🗑 Мероприятие удалено")
+            }
         }
     }
 
@@ -2245,75 +2447,32 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectEvent(event: EventCard) {
-        eventStorage.setActiveEventId(event.id)
-        val presentNames = event.guests.filter { it.isPresent }.map { it.name }
-        val photoCount = autoPhotographer.listPhotos(event.id).size
-        _uiState.update { st ->
-            st.copy(
-                activeEventId = event.id,
-                eventTitle = event.title,
-                plan = event.plan,
-                guests = event.guests,
-                capturedPhotosCount = photoCount,
-                secretMissions = emptyMap(),
-                pendingMusicRequests = emptyList(),
-                reminders = emptyList(),
-                floorState = FloorState.Idle,
-                isRecordingToastVideo = false,
-                scoreboard = st.scoreboard.copy(
-                    players = buildPlayerList(st.scoreboard.playerCount, presentNames),
-                    currentPlayerIndex = 0,
-                    playerScores = emptyMap(),
-                    teamScore = 0,
-                    phoneScore = 0,
-                    roundsPlayed = 0
-                ),
-                eventStatusMessage = "📂 Открыта карточка «${event.title}»"
-            )
-        }
+        // Reopening the event that is already on air must not stop it.
+        if (event.id == _uiState.value.activeEventId && _uiState.value.isLive) return
+        openEvent(event, "📂 Открыта карточка «${event.title}»")
     }
 
     fun exportActiveEventJson() {
         persistActiveEvent()
         val st = _uiState.value
-        val card = EventCard(id = st.activeEventId, title = st.eventTitle, plan = st.plan, guests = st.guests)
-        runCatching {
-            val file = eventStorage.exportEventToFile(card)
-            val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Карточка мероприятия: ${card.title}")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            appContext.startActivity(
-                Intent.createChooser(shareIntent, "Экспорт карточки мероприятия").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            _uiState.update { it.copy(eventStatusMessage = "📤 Карточка экспортирована: ${file.name}") }
-        }.onFailure { err ->
-            _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка экспорта: ${err.message}") }
-        }
+        st.savedEvents.firstOrNull { it.id == st.activeEventId }?.let(::exportEventJson)
     }
 
-    fun importEventFromUri(uri: Uri) {
-        runCatching {
-            val raw = appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("Не удалось прочитать файл")
-            val imported = eventStorage.importEventFromJson(raw).getOrThrow()
-            _uiState.update {
-                it.copy(
-                    activeEventId = imported.id,
-                    eventTitle = imported.title,
-                    plan = imported.plan,
-                    guests = imported.guests,
-                    savedEvents = eventStorage.loadAllEvents(),
-                    guestDirectory = eventStorage.loadGuestDirectory(),
-                    eventStatusMessage = "📥 Импортировано мероприятие «${imported.title}» (${imported.guests.size} гостей)"
-                )
+    fun importEventFromUri(uri: Uri, onImported: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                val imported = withContext(Dispatchers.IO) {
+                    val raw = appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Не удалось прочитать файл")
+                    eventStorage.importEventFromJson(raw).getOrThrow()
+                }
+                openEvent(imported, "📥 Импортировано мероприятие «${imported.title}» (гостей: ${imported.guests.size})")
+                refreshGuestDirectory()
+            }.onSuccess {
+                onImported()
+            }.onFailure { err ->
+                _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка импорта: ${err.message}") }
             }
-        }.onFailure { err ->
-            _uiState.update { it.copy(eventStatusMessage = "❌ Ошибка импорта: ${err.message}") }
         }
     }
 
@@ -2410,33 +2569,33 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun downloadAndInstallUpdate() {
-        val apkUrl = _uiState.value.availableUpdate?.apkDownloadUrl ?: return
+        val release = _uiState.value.availableUpdate ?: return
+        val apkUrl = release.apkDownloadUrl
+        if (apkUrl == null) {
+            _uiState.update { it.copy(updateStatus = "⚠️ В релизе ${release.tagName} нет APK-файла: ${release.htmlUrl}") }
+            return
+        }
         if (_uiState.value.updateDownloadProgress != null) return
         viewModelScope.launch {
             _uiState.update { it.copy(updateDownloadProgress = 0, updateStatus = "Скачиваем обновление...") }
-            val result = appUpdater.downloadAndInstall(apkUrl) { pct ->
+            val status = appUpdater.downloadAndInstall(apkUrl) { pct ->
                 _uiState.update { it.copy(updateDownloadProgress = pct) }
-            }
-            _uiState.update {
-                it.copy(
-                    updateDownloadProgress = null,
-                    updateStatus = if (result.isSuccess) {
-                        "📦 Установщик запущен"
-                    } else {
-                        "❌ Ошибка загрузки: ${result.exceptionOrNull()?.message}"
+            }.fold(
+                onSuccess = { step ->
+                    when (step) {
+                        InstallStep.INSTALLER_OPENED -> "📦 Установщик запущен"
+                        InstallStep.PERMISSION_REQUESTED -> "🔐 Разрешите установку из этого источника и нажмите «Установить» ещё раз"
                     }
-                )
-            }
+                },
+                onFailure = { "❌ Ошибка загрузки: ${it.message}" }
+            )
+            _uiState.update { it.copy(updateDownloadProgress = null, updateStatus = status) }
         }
     }
 
     fun selectLlmProvider(provider: LlmProviderType) {
-        val current = _uiState.value.llmConfig
-        val updated = current.copy(
-            provider = provider,
-            baseUrl = provider.defaultBaseUrl,
-            model = provider.defaultModel
-        )
+        // Each provider keeps its own address, model and key.
+        val updated = llmConfigStore.load(provider)
         llmConfigStore.save(updated)
         _uiState.update { it.copy(llmConfig = updated, availableModels = emptyList(), llmTestStatus = null) }
     }
@@ -2523,6 +2682,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 openAiClient.fetchModels(cfg)
             }
+            if (_uiState.value.llmConfig.provider != cfg.provider) {
+                // The user has switched to another provider: this list is not for it.
+                _uiState.update { it.copy(isFetchingModels = false) }
+                return@launch
+            }
             when (res) {
                 is ModelsFetchResult.Success -> {
                     val autoSelected = if (cfg.model.isBlank() && res.models.isNotEmpty()) {
@@ -2531,7 +2695,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         cfg.model
                     }
                     if (autoSelected != cfg.model) {
-                        val updated = cfg.copy(model = autoSelected)
+                        val updated = _uiState.value.llmConfig.copy(model = autoSelected)
                         llmConfigStore.save(updated)
                         _uiState.update { it.copy(llmConfig = updated) }
                     }
@@ -2638,37 +2802,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun generateScenarioScript() {
         if (_uiState.value.isGeneratingScenario) return
         val state = _uiState.value
-        val cfg = state.llmConfig
         viewModelScope.launch {
             _uiState.update { it.copy(isGeneratingScenario = true) }
             val (sys, usr) = director.buildScenarioGenerationPrompt(state.plan, state.guests)
-            val generated: String? = when (cfg.provider) {
-                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                LlmProviderType.CHATGPT_SUBSCRIPTION -> {
-                    when (val res = chatGptSubClient.generate(cfg.model, sys, usr, cfg.reasoningEffort)) {
-                        is LlmResult.Success -> res.text
-                        is LlmResult.Error -> null
-                    }
+            val script = askLlm(sys, usr, maxTokens = 1400, effort = state.llmConfig.reasoningEffort, temperature = 0.8)
+                ?: director.buildFallbackScenarioScript(state.plan, state.guests)
+            _uiState.update { it.copy(isGeneratingScenario = false) }
+            if (_uiState.value.activeEventId == state.activeEventId) {
+                _uiState.update { st ->
+                    st.copy(plan = st.plan.copy(scenario = st.plan.scenario.copy(scenarioScript = script)))
                 }
-                else -> {
-                    when (val res = openAiClient.generate(
-                        config = cfg,
-                        systemPrompt = sys,
-                        userPrompt = usr,
-                        maxTokens = 450,
-                        temperature = 0.8
-                    )) {
-                        is LlmResult.Success -> res.text
-                        is LlmResult.Error -> null
-                    }
-                }
-            }
-            val script = generated ?: director.buildFallbackScenarioScript(state.plan, state.guests)
-            _uiState.update { st ->
-                st.copy(
-                    isGeneratingScenario = false,
-                    plan = st.plan.copy(scenario = st.plan.scenario.copy(scenarioScript = script))
-                )
+                persistActiveEvent()
             }
         }
     }
@@ -2676,6 +2820,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun updateDurationHours(hours: Int) {
         val minutes = (hours.coerceIn(1, 8)) * 60
         _uiState.update { it.copy(plan = it.plan.copy(durationMinutes = minutes)) }
+        persistActiveEvent()
     }
 
     fun updateDrinkBottles(drinkId: String, delta: Int) {
@@ -2725,15 +2870,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         if (trimmed.isEmpty() || _uiState.value.isRecordingSample) return
 
         viewModelScope.launch {
-            val guest = Guest(
-                name = trimmed,
-                isChild = isChild,
-                preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
-                temperament = temperament,
-                likesToasts = if (isChild) false else likesToasts,
-                likesDancing = likesDancing,
-                likesSpotlight = likesSpotlight,
-                characterNote = characterNote.trim()
+            val eventId = _uiState.value.activeEventId
+            val guest = newGuest(
+                trimmed, isChild, preferredDrink, temperament, likesToasts, likesDancing, likesSpotlight, characterNote
             )
 
             val samplesDir = File(appContext.filesDir, "guest_samples").apply { mkdirs() }
@@ -2785,12 +2924,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
             val finalGuest = guest.copy(
                 voiceEnrolled = enrolledInRaya || recorded,
-                faceCaptured = true,
                 voiceSamplePath = if (recorded) audioFile.absolutePath else null
             )
-            eventStorage.upsertGuestInDirectory(finalGuest)
-            _uiState.update { it.copy(guests = it.guests + finalGuest) }
-            persistActiveEvent()
+            if (!recorded) {
+                _uiState.update { it.copy(telegramStatus = "⚠️ Голос не записан (нет доступа к микрофону) — ${finalGuest.name} добавлен(а) без образца") }
+            }
+            if (_uiState.value.activeEventId == eventId) {
+                _uiState.update { it.copy(guests = it.guests + finalGuest) }
+                saveGuest(finalGuest)
+            }
         }
     }
 
@@ -2806,21 +2948,33 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        val guest = Guest(
-            name = trimmed,
-            isChild = isChild,
-            drinksAlcohol = !isChild && !preferredDrink.contains("б/а", ignoreCase = true) && !preferredDrink.contains("сок", ignoreCase = true) && !preferredDrink.contains("чай", ignoreCase = true),
-            preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
-            temperament = temperament,
-            likesToasts = if (isChild) false else likesToasts,
-            likesDancing = likesDancing,
-            likesSpotlight = likesSpotlight,
-            characterNote = characterNote.trim()
+        val guest = newGuest(
+            trimmed, isChild, preferredDrink, temperament, likesToasts, likesDancing, likesSpotlight, characterNote
         )
-        eventStorage.upsertGuestInDirectory(guest)
         _uiState.update { it.copy(guests = it.guests + guest) }
-        persistActiveEvent()
+        saveGuest(guest)
     }
+
+    private fun newGuest(
+        name: String,
+        isChild: Boolean,
+        preferredDrink: String,
+        temperament: GuestTemperament,
+        likesToasts: Boolean,
+        likesDancing: Boolean,
+        likesSpotlight: Boolean,
+        characterNote: String
+    ) = Guest(
+        name = uniqueGuestName(name),
+        isChild = isChild,
+        drinksAlcohol = !isChild && listOf("б/а", "сок", "чай", "без алко").none { preferredDrink.contains(it, ignoreCase = true) },
+        preferredDrink = if (isChild) "Сок / лимонад" else preferredDrink,
+        temperament = temperament,
+        likesToasts = !isChild && likesToasts,
+        likesDancing = likesDancing,
+        likesSpotlight = likesSpotlight,
+        characterNote = characterNote.trim()
+    )
 
     fun removeGuest(guestId: String) {
         _uiState.update { it.copy(guests = it.guests.filterNot { g -> g.id == guestId }) }
@@ -2858,15 +3012,19 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         localVision: LocalVisionMetrics,
         summary: String
     ) {
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
-            val displaySummary = state.visionAiSummary?.let { "$it | $summary" } ?: summary
+            // An AI description of the table is only worth repeating while it is fresh.
+            val freshForMs = maxOf(120_000L, state.llmConfig.visionIntervalSeconds * 3_000L)
+            val aiSummary = state.visionAiSummary?.takeIf { now - visionAiSummaryAtMs < freshForMs }
             state.copy(
                 localVision = localVision,
+                visionAiSummary = aiSummary,
                 observation = state.observation.copy(
-                    timestampMs = System.currentTimeMillis(),
+                    timestampMs = now,
                     averageLuminance = luminance,
                     motionScore = motionScore,
-                    summaryText = displaySummary
+                    summaryText = aiSummary?.let { "$it | $summary" } ?: summary
                 )
             )
         }
@@ -2882,8 +3040,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun capturePhotoMomentNow() {
         val snap = latestSnapshotBase64
-        if (snap.isNullOrBlank()) {
-            _uiState.update { it.copy(extrasStatus = "📸 Камера ещё не сделала кадр — откройте Эфир") }
+        if (snap.isNullOrBlank() || System.currentTimeMillis() - latestSnapshotAtMs > SNAPSHOT_FRESH_MS) {
+            _uiState.update { it.copy(extrasStatus = "📸 Нет свежего кадра с камеры — откройте Эфир и подождите несколько секунд") }
             return
         }
         val evId = _uiState.value.activeEventId
@@ -2942,34 +3100,33 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(extrasStatus = "🕵️ Сначала добавьте гостей на вкладке «Гости»") }
             return
         }
-        val assigned = SecretMissionsCatalog.assignToGuests(present.map { it.name })
-        _uiState.update {
-            it.copy(
-                secretMissions = assigned,
-                extrasStatus = "🕵️ Раздали ${assigned.size} тайных миссий!"
-            )
-        }
         val token = _uiState.value.telegramConfig.botToken.trim()
-        viewModelScope.launch {
-            var sentTg = 0
-            if (token.isNotBlank()) {
-                present.forEach { g ->
-                    val chatId = g.telegramChatId
-                    val mission = assigned[g.name]
-                    if (chatId != null && mission != null) {
-                        val res = telegramClient.sendMessage(
-                            token,
-                            chatId,
-                            "🕵️ Твоя СЕКРЕТНАЯ МИССИЯ на вечер (никому не показывай!):\n\n«$mission»\n\nВ конце вечера гости будут угадывать, кто какое задание выполнял!",
-                            withPartyKeyboard = true
-                        )
-                        if (res.isSuccess) sentTg++
-                    }
-                }
-            }
+        val reachable = present.filter { it.telegramChatId != null }
+        if (token.isBlank() || reachable.isEmpty()) {
+            // A mission nobody has received can't be carried out, let alone revealed at the end.
             _uiState.update {
-                it.copy(extrasStatus = "🕵️ Миссии готовы (${assigned.size} шт., отправлено в Telegram: $sentTg)")
+                it.copy(extrasStatus = "🕵️ Миссии приходят гостям в личку: подключите бота в ⚙️ Настройках, и пусть гости нажмут /start")
             }
+            return
+        }
+        val assigned = SecretMissionsCatalog.assignToGuests(reachable.map { it.name })
+        _uiState.update { it.copy(extrasStatus = "🕵️ Рассылаем тайные миссии...") }
+        viewModelScope.launch {
+            val delivered = reachable.filter { g ->
+                telegramClient.sendMessage(
+                    token,
+                    g.telegramChatId.orEmpty(),
+                    "🕵️ Твоя СЕКРЕТНАЯ МИССИЯ на вечер (никому не показывай!):\n\n«${assigned[g.name]}»\n\nВ конце вечера гости будут угадывать, кто какое задание выполнял!",
+                    withPartyKeyboard = true
+                ).isSuccess
+            }.map { it.name }
+            _uiState.update {
+                it.copy(
+                    secretMissions = assigned.filterKeys { name -> name in delivered },
+                    extrasStatus = "🕵️ Миссии получили: ${delivered.size} из ${present.size} гостей"
+                )
+            }
+            if (delivered.isEmpty()) return@launch
             speakAndLog(
                 text = "Внимание! Я раздал тайные миссии на весь вечер! Проверьте личку в Telegram — никому не показывайте своё задание. В конце вечера раскроем все карты!",
                 voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
@@ -3005,13 +3162,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     // === Clock Reminders (New Year chimes, Kitchen alerts to Moderator) ===
 
     fun addQuickReminder(minutesFromNow: Int, title: String, target: ReminderTarget) {
-        val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, minutesFromNow.coerceAtLeast(1)) }
-        val r = PartyReminder(
-            hour = cal.get(Calendar.HOUR_OF_DAY),
-            minute = cal.get(Calendar.MINUTE),
-            title = title,
-            target = target
-        )
+        val r = PartyReminder.inMinutes(minutesFromNow, title, target)
         _uiState.update {
             it.copy(
                 reminders = it.reminders + r,
@@ -3021,7 +3172,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addNewYearChimesReminder() {
-        val r = PartyReminder(
+        val alreadySet = _uiState.value.reminders.any { it.target == ReminderTarget.NEW_YEAR_CHIMES && !it.fired }
+        if (alreadySet) {
+            _uiState.update { it.copy(extrasStatus = "🥂 Куранты уже стоят на 23:55") }
+            return
+        }
+        val r = PartyReminder.atClock(
             hour = 23,
             minute = 55,
             title = "5 минут до Нового года! Наливаем шампанское и готовимся к бою курантов!",
@@ -3040,10 +3196,9 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun checkAndFireClockReminders() {
-        val cal = Calendar.getInstance()
-        val nowH = cal.get(Calendar.HOUR_OF_DAY)
-        val nowM = cal.get(Calendar.MINUTE)
-        val due = _uiState.value.reminders.filter { !it.fired && it.hour == nowH && it.minute == nowM }
+        val now = System.currentTimeMillis()
+        val guestHasFloor = _uiState.value.floorState is FloorState.GuestSpeaking
+        val due = _uiState.value.reminders.filter { it.isDue(now, guestHasFloor) }
         if (due.isEmpty()) return
 
         _uiState.update { st ->
@@ -3102,20 +3257,32 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cycleCloudMusicService() {
         val entries = CloudMusicService.entries
-        _uiState.update { st ->
-            val next = entries[(entries.indexOf(st.cloudMusicService) + 1) % entries.size]
-            st.copy(
-                cloudMusicService = next,
-                extrasStatus = "🎵 Облачный плеер для заявок: ${next.labelRu}"
+        val next = entries[(entries.indexOf(_uiState.value.cloudMusicService) + 1) % entries.size]
+        selectCloudMusicService(next)
+        _uiState.update {
+            it.copy(
+                extrasStatus = if (next.opensAnotherApp) {
+                    "🎵 ${next.labelRu} открывается поверх Тамады: пока он на экране, камера и микрофон не работают"
+                } else {
+                    "🎵 Плеер для заявок: ${next.labelRu}"
+                }
             )
         }
     }
 
+    private val CloudMusicService.opensAnotherApp: Boolean get() = packageName != null
+
+    private fun selectCloudMusicService(service: CloudMusicService) {
+        musicPrefs.edit().putString("service", service.name).apply()
+        _uiState.update { it.copy(cloudMusicService = service) }
+    }
+
     fun cycleMusicTimeoutPolicy() {
         val entries = MusicApprovalTimeoutPolicy.entries
-        _uiState.update { st ->
-            val next = entries[(entries.indexOf(st.musicTimeoutPolicy) + 1) % entries.size]
-            st.copy(
+        val next = entries[(entries.indexOf(_uiState.value.musicTimeoutPolicy) + 1) % entries.size]
+        musicPrefs.edit().putString("timeout_policy", next.name).apply()
+        _uiState.update {
+            it.copy(
                 musicTimeoutPolicy = next,
                 extrasStatus = "🛡️ Если нет ответа диджея: ${next.labelRu}"
             )
@@ -3140,91 +3307,74 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(plexStatus = "Проверяем Plex...") }
             val res = cloudMusic.testPlexServer(url, tok)
-            _uiState.update {
-                it.copy(
-                    plexStatus = res.getOrElse { e -> "⚠️ ${e.message}" },
-                    cloudMusicService = if (res.isSuccess) CloudMusicService.PLEX else it.cloudMusicService
-                )
-            }
+            _uiState.update { it.copy(plexStatus = res.getOrElse { e -> "⚠️ ${e.message}" }) }
+            if (res.isSuccess) selectCloudMusicService(CloudMusicService.PLEX)
         }
     }
 
     fun approveMusicRequest(requestId: Int, byAiCensor: Boolean = false) {
         val req = _uiState.value.pendingMusicRequests.firstOrNull { it.id == requestId } ?: return
         val service = _uiState.value.cloudMusicService
-        _uiState.update {
-            it.copy(
-                pendingMusicRequests = it.pendingMusicRequests.filterNot { r -> r.id == requestId },
-                isMusicPlaying = true,
-                extrasStatus = "✅ Включили заявку (${service.labelRu}) от ${req.guestName}: «${req.requestLabel}»"
-            )
-        }
-        danceStartedAtMs = System.currentTimeMillis()
         val approverWord = if (byAiCensor) "одобрена ИИ-цензором" else "одобрена"
+        _uiState.update { it.copy(pendingMusicRequests = it.pendingMusicRequests.filterNot { r -> r.id == requestId }) }
+        stopMusic()
+        musicTargetVolume = req.volume
 
-        if (service == CloudMusicService.PLEX) {
-            val plexUrl = _uiState.value.plexServerUrl
-            val plexTok = _uiState.value.plexToken
-            viewModelScope.launch {
-                val res = cloudMusic.searchAndPlayPlexInBackground(
-                    serverUrl = plexUrl,
-                    token = plexTok,
-                    query = req.resolvedTrackTitle ?: req.requestLabel,
-                    volume = req.volume
-                )
-                if (res.started) {
-                    val playedTitle = res.trackTitle ?: req.requestLabel
-                    _uiState.update { it.copy(extrasStatus = "🟠 Plex играет в фоне: $playedTitle") }
-                    speakAndLog(
-                        text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаю из вашей коллекции Plex: $playedTitle.",
-                        voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-                        preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
-                        postSfxId = null,
-                        source = "Plex (в фоне)"
-                    )
-                } else {
-                    skazClient.playBackgroundMusic(req.skazMood, req.volume)
-                    _uiState.update { it.copy(extrasStatus = "🟠 Plex: ${res.errorMessage} — включили фон Skaz") }
+        viewModelScope.launch {
+            val (playing, problem) = when (service) {
+                CloudMusicService.PLEX -> {
+                    val res = playPlex(req.resolvedTrackTitle ?: req.requestLabel)
+                    if (res.cancelled) return@launch
+                    if (res.started) (res.trackTitle ?: req.requestLabel) to null else null to "Plex: ${res.errorMessage}"
+                }
+                CloudMusicService.SKAZ -> null to null
+                else -> {
+                    val track = req.resolvedTrackTitle?.let { title ->
+                        CloudTrackInfo(
+                            trackName = title.substringAfter(" — "),
+                            artistName = title.substringBefore(" — ", ""),
+                            genre = req.resolvedGenre ?: "Music",
+                            appleUrl = req.appleUrl
+                        )
+                    }
+                    externalPlayerActive = cloudMusic.playInCloudService(service, req.requestLabel, track)
+                    if (externalPlayerActive) req.requestLabel to null else null to "${service.labelRu} не открылся"
                 }
             }
-            return
-        }
-
-        val trackInfo = req.resolvedTrackTitle?.let { title ->
-            val parts = title.split(" — ")
-            CloudTrackInfo(
-                trackName = parts.getOrNull(1) ?: title,
-                artistName = parts.getOrNull(0) ?: "",
-                genre = req.resolvedGenre ?: "Music",
-                appleUrl = req.appleUrl
-            )
-        }
-        val launchedCloud = if (service != CloudMusicService.SKAZ) {
-            cloudMusic.playInCloudService(service, req.requestLabel, trackInfo)
-        } else {
-            false
-        }
-        if (!launchedCloud) {
-            skazClient.playBackgroundMusic(req.skazMood, req.volume)
-        }
-        speakAndLog(
-            text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаем: ${req.requestLabel}.",
-            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
-            preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
-            postSfxId = null,
-            source = "Музыка (${service.labelRu})"
-        )
-        val token = _uiState.value.telegramConfig.botToken.trim()
-        if (token.isNotBlank()) {
-            viewModelScope.launch {
-                telegramClient.sendMessage(
-                    token,
-                    req.guestChatId,
-                    "✅ Заявка «${req.requestLabel}» $approverWord — включаем в ${service.labelRu}!",
-                    withPartyKeyboard = true
+            val started = if (playing != null) {
+                _uiState.update { it.copy(isMusicPlaying = true) }
+                true
+            } else {
+                startMoodMusic(req.skazMood, req.volume)
+            }
+            if (!started) {
+                _uiState.update { it.copy(extrasStatus = "⚠️ Заявку «${req.requestLabel}» нечем включить${problem?.let { p -> " ($p)" }.orEmpty()}") }
+                notifyMusicGuest(req, "Заявка «${req.requestLabel}» $approverWord, но плеер сейчас недоступен — попросите хозяина включить её вручную 🙏")
+                return@launch
+            }
+            // Only dancing has a time limit; a quiet jazz request just plays.
+            if (req.skazMood == ru.tamada.ipc.IpcConstants.MusicMoods.DANCE_ENERGY) danceStartedAtMs = System.currentTimeMillis()
+            applyMusicVolume()
+            val title = playing ?: req.requestLabel
+            _uiState.update {
+                it.copy(extrasStatus = "✅ Включили заявку от ${req.guestName}: «$title»${problem?.let { p -> " — $p, играет фон" }.orEmpty()}")
+            }
+            if (!isGuestSpeaking()) {
+                speakAndLog(
+                    text = "Музыкальная заявка от ${req.guestName} $approverWord! Включаем: $title.",
+                    voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+                    preSfxId = ru.tamada.ipc.IpcConstants.Sfx.BELL,
+                    postSfxId = null,
+                    source = "Музыка (${service.labelRu})"
                 )
             }
+            notifyMusicGuest(req, "✅ Заявка «${req.requestLabel}» $approverWord — включаем!")
         }
+    }
+
+    private suspend fun notifyMusicGuest(req: PendingMusicRequest, text: String) {
+        val token = _uiState.value.telegramConfig.botToken.trim()
+        if (token.isNotBlank()) telegramClient.sendMessage(token, req.guestChatId, text, withPartyKeyboard = true)
     }
 
     private fun checkMusicApprovalTimeouts() {
@@ -3245,12 +3395,13 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 MusicApprovalTimeoutPolicy.AI_CENSOR_APPROVE_60S -> {
                     viewModelScope.launch {
-                        try {
-                            val ok = evaluateMusicRequestWithAiCensor(req)
-                            if (ok) approveMusicRequest(req.id, byAiCensor = true)
-                            else rejectMusicRequest(req.id)
-                        } finally {
-                            autoProcessingMusicIds.remove(req.id)
+                        // Undecided requests stay in the queue for a person; the censor is asked about each only once.
+                        when (evaluateMusicRequestWithAiCensor(req)) {
+                            true -> approveMusicRequest(req.id, byAiCensor = true)
+                            false -> rejectMusicRequest(req.id)
+                            null -> _uiState.update {
+                                it.copy(extrasStatus = "🎵 Заявка #${req.id} «${req.requestLabel}» ждёт вашего решения")
+                            }
                         }
                     }
                 }
@@ -3259,28 +3410,24 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun evaluateMusicRequestWithAiCensor(req: PendingMusicRequest): Boolean {
-        val sc = _uiState.value.plan.scenario
-        val low = req.requestLabel.lowercase()
-        val bannedOffline = listOf("похорон", "траур", "funeral", "мат", "18+")
-        if (bannedOffline.any { low.contains(it) }) return false
+    /** true = play, false = refuse, null = leave it to a person. */
+    private suspend fun evaluateMusicRequestWithAiCensor(req: PendingMusicRequest): Boolean? {
+        if (isUnsuitableMusicRequest(req.requestLabel)) return false
+        // Another app over the live screen switches off the camera and microphone: only a person may decide on that.
+        if (_uiState.value.cloudMusicService.opensAnotherApp) return null
+        if (MusicRequestStyle.entries.any { it.titleRu == req.requestLabel }) return true
 
-        val cfg = _uiState.value.llmConfig
+        val st = _uiState.value
+        val sc = st.plan.scenario.safeFor(st.guests)
         val sys = "Ты диджей-цензор на празднике (${sc.occasion.titleRu}, 18+=${sc.isAdult18Plus}). " +
             "Ответь СТРОГО одним словом: ALLOW (если песня/стиль уместны и не испортят настроение) или REJECT (если это троллинг, траурная музыка или неуместный контент)."
-        val usr = "Заявка гостя ${req.guestName}: «${req.requestLabel}»."
-        val reply: String? = when (cfg.provider) {
-            LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-            LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
-                is LlmResult.Success -> res.text
-                is LlmResult.Error -> null
-            }
-            else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 20)) {
-                is LlmResult.Success -> res.text
-                is LlmResult.Error -> null
-            }
+        val reply = askLlm(sys, "Заявка гостя ${req.guestName}: «${req.requestLabel}».", maxTokens = 20, temperature = 0.0)
+            ?: return null
+        return when {
+            reply.contains("REJECT", ignoreCase = true) -> false
+            reply.contains("ALLOW", ignoreCase = true) -> true
+            else -> null
         }
-        return reply?.contains("REJECT", ignoreCase = true) != true
     }
 
     fun rejectMusicRequest(requestId: Int) {
@@ -3318,18 +3465,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun checkDanceTimeLimit() {
         val st = _uiState.value
-        if (!st.isMusicPlaying || st.danceLimitMinutes <= 0 || danceStartedAtMs <= 0L) return
+        if (!st.isMusicPlaying || st.danceLimitMinutes <= 0 || danceStartedAtMs <= 0L || isGuestSpeaking()) return
         val elapsedMin = (System.currentTimeMillis() - danceStartedAtMs) / 60_000L
         if (elapsedMin >= st.danceLimitMinutes) {
-            danceStartedAtMs = 0L
-            skazClient.stopBackgroundMusic()
-            cloudMusic.stopPlexBackground()
-            cloudMusic.pauseExternalCloudPlayer()
+            stopMusic()
             _uiState.update {
-                it.copy(
-                    isMusicPlaying = false,
-                    extrasStatus = "⏱ Танцевальная пауза (${st.danceLimitMinutes} мин) завершена — музыка остановлена"
-                )
+                it.copy(extrasStatus = "⏱ Танцевальная пауза (${st.danceLimitMinutes} мин) завершена — музыка остановлена")
             }
             speakAndLog(
                 text = "Друзья, танцевальная пауза подошла к концу! Возвращаемся за стол, переводим дух и наполняем бокалы!",
@@ -3346,7 +3487,6 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun announcePartyOscars() {
         val state = _uiState.value
         val present = state.guests.filter { it.isPresent }.ifEmpty { state.guests }
-        val cfg = state.llmConfig
         viewModelScope.launch {
             _uiState.update { it.copy(extrasStatus = "🏆 Готовим персональные «Оскары вечера»...") }
             val statsText = present.joinToString("\n") { g ->
@@ -3356,17 +3496,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             val sys = "Ты весёлый и очень добрый Тамада. Вручи каждому гостю короткую, смешную и тёплую персональную номинацию «Оскар вечера» (по 1 предложению на человека, с прибауткой и без обид)."
             val usr = "Событие: ${state.eventTitle}. Гости и статистика вечера:\n$statsText"
 
-            val aiReply: String? = when (cfg.provider) {
-                LlmProviderType.RAYA_LOCAL -> rayaClient.generateReply(sys, usr)
-                LlmProviderType.CHATGPT_SUBSCRIPTION -> when (val res = chatGptSubClient.generate(cfg.model, sys, usr, ReasoningEffort.NONE)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-                else -> when (val res = openAiClient.generate(cfg, sys, usr, maxTokens = 450)) {
-                    is LlmResult.Success -> res.text
-                    is LlmResult.Error -> null
-                }
-            }
+            val aiReply = askLlm(sys, usr, maxTokens = 200 + present.size * 80)
 
             val awardsText = aiReply ?: PartyOscarsGenerator.buildOfflineAwards(present, state.scoreboard, state.secretMissions)
             speakAndLog(
@@ -3395,17 +3525,15 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     // === Adaptive Auto-Volume based on Room Noise dB ===
 
     private fun adjustAutoVolumeForRoomNoise(roomEnergyDb: Float) {
-        if (!_uiState.value.autoVolumeEnabled) return
+        // The microphone hears our own music too: following it would only ever turn the volume up.
+        if (!_uiState.value.autoVolumeEnabled || _uiState.value.isMusicPlaying) return
         val now = System.currentTimeMillis()
         if (now - lastAutoVolumeAdjustMs < 6_000L) return
         lastAutoVolumeAdjustMs = now
         runCatching {
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            // Map room noise [-48 dB quiet .. -10 dB loud party] -> [45% .. 88%] media volume
-            val norm = ((roomEnergyDb + 48f) / 38f).coerceIn(0f, 1f)
-            val targetRatio = 0.45f + norm * 0.43f
-            val targetVol = (maxVol * targetRatio).toInt().coerceIn(1, maxVol)
+            val targetVol = (maxVol * MusicVolume.phoneShareFor(roomEnergyDb)).toInt().coerceIn(1, maxVol)
             val currentVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (kotlin.math.abs(targetVol - currentVol) >= 2) {
                 val step = if (targetVol > currentVol) currentVol + 1 else currentVol - 1
@@ -3416,6 +3544,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onVisionSnapshot(base64Jpeg: String) {
         latestSnapshotBase64 = base64Jpeg
+        latestSnapshotAtMs = System.currentTimeMillis()
         val state = _uiState.value
 
         // Silent Auto-Photographer: save lively moments automatically without flash!
@@ -3470,10 +3599,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                         imageBase64Jpeg = base64Jpeg,
                         imageDetail = "low",
                         maxTokens = 70,
-                        temperature = 0.3
+                        temperature = 0.3,
+                        imageRequired = true
                     )
                 }
                 if (res is LlmResult.Success) {
+                    visionAiSummaryAtMs = System.currentTimeMillis()
                     _uiState.update { st ->
                         st.copy(
                             visionAiSummary = res.text,
@@ -3490,8 +3621,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     fun startParty() {
         if (_uiState.value.isLive) return
         val now = System.currentTimeMillis()
-        lastHostSpeechAtMs = 0L
+        lastHostSpeechAtMs = now
         lastToastAtMs = now
+        director.startNewParty()
+        skazClient.latinLanguageTag = _uiState.value.plan.scenario.languages
+            .firstOrNull { it != ru.tamada.app.domain.PartyLanguage.RU }?.bcp47 ?: "en-US"
         val (addr, btOk) = startHostRemoteServers()
         _uiState.update {
             it.copy(
@@ -3499,6 +3633,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 partyStartedAtMs = now,
                 elapsedMinutes = 0,
                 currentPhase = PartyPhase.WARMUP,
+                floorState = FloorState.Idle,
                 hostRemoteAddress = addr,
                 hostBluetoothActive = btOk
             )
@@ -3528,10 +3663,7 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 adjustAutoVolumeForRoomNoise(audio.roomEnergyDb)
                 // Auto-thank guest if they finished speaking (>6s of silence after >=8s on floor)
                 val fl = _uiState.value.floorState
-                if (fl is FloorState.GuestSpeaking &&
-                    System.currentTimeMillis() - fl.startedAtMs > 8_000L &&
-                    audio.silenceSeconds >= 6
-                ) {
+                if (fl is FloorState.GuestSpeaking && fl.soundsFinished(System.currentTimeMillis(), audio.silenceSeconds)) {
                     finishGuestFloorAndThank()
                 }
             },
@@ -3542,12 +3674,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         // Welcome line (adapts automatically to Solo Companion mode!)
-        val isSolo = _uiState.value.plan.mode == PartyMode.SOLO_COMPANION ||
-            _uiState.value.plan.scenario.occasion == ru.tamada.app.domain.PartyOccasion.SOLO_EVENING
+        val isSolo = isSoloEvening()
         val guestNames = _uiState.value.guests.filter { it.isPresent }.joinToString(", ") { it.name }
         val welcome = when {
             isSolo -> "Привет! Рад составить тебе компанию сегодня вечером. Наливай, устраивайся поудобнее — можем просто поболтать, чокнуться за хороший вечер или сыграть пару раундов в викторину."
-            guestNames.isNotBlank() -> "Всем привет! Я ваш Тамада на ближайшие ${_uiState.value.plan.durationMinutes / 60} часа. Рад видеть за столом: $guestNames! Объявляю вечер открытым!"
+            guestNames.isNotBlank() -> "Всем привет! Я ваш Тамада на ${nearestHoursRu(_uiState.value.plan.durationMinutes / 60)}. Рад видеть за столом: $guestNames! Объявляю вечер открытым!"
             else -> "Всем привет! Я ваш домашний Тамада. Ставьте меня на штатив, наполняйте бокалы — скучать сегодня не дадим!"
         }
         speakAndLog(
@@ -3562,53 +3693,63 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         partyTickerJob = viewModelScope.launch {
             while (_uiState.value.isLive) {
                 delay(5000L)
-                val state = _uiState.value
-                // Never interrupt automatically while a guest holds the floor!
-                if (state.floorState is FloorState.GuestSpeaking || state.floorState is FloorState.ConfirmingGuest) {
-                    continue
-                }
-                val elapsedMin = ((System.currentTimeMillis() - state.partyStartedAtMs) / 60_000L).toInt()
-                val phase = director.computePhase(elapsedMin, state.plan.durationMinutes)
-                _uiState.update { it.copy(elapsedMinutes = elapsedMin, currentPhase = phase) }
-
-                val nowMs = System.currentTimeMillis()
-                checkAndFireClockReminders()
-                checkMusicApprovalTimeouts()
-                checkDanceTimeLimit()
-                val decision = director.evaluateAutomaticTrigger(
-                    plan = state.plan,
-                    guests = state.guests,
-                    observation = state.observation,
-                    elapsedMinutes = elapsedMin,
-                    secondsSinceLastHostSpeech = (nowMs - lastHostSpeechAtMs) / 1000L,
-                    secondsSinceLastToast = (nowMs - lastToastAtMs) / 1000L,
-                    soloProfile = state.soloProfile
-                )
-                if (decision != null) {
-                    executeDecision(decision)
-                }
+                onPartyTick(System.currentTimeMillis())
             }
         }
+    }
+
+    private fun onPartyTick(nowMs: Long) {
+        val started = _uiState.value
+        val elapsedMin = ((nowMs - started.partyStartedAtMs) / 60_000L).toInt()
+        val phase = director.computePhase(elapsedMin, started.plan.durationMinutes)
+        _uiState.update { it.copy(elapsedMinutes = elapsedMin, currentPhase = phase) }
+
+        // These belong to the clock, not to the conversation: a long toast must not hold them back.
+        if (started.floorState.hasExpired(nowMs)) {
+            if (started.floorState is FloorState.GuestSpeaking) finishGuestFloorAndThank() else cancelFloor()
+        }
+        checkAndFireClockReminders()
+        checkMusicApprovalTimeouts()
+        checkDanceTimeLimit()
+
+        val state = _uiState.value
+        // A voice engine that never reported the end of a line must not silence the host for good.
+        val isTalking = state.isSpeaking && nowMs - hostSpeechStartedAtMs < 120_000L
+        if (state.floorState != FloorState.Idle || isTalking || hostLineJob?.isActive == true) return
+        val decision = director.evaluateAutomaticTrigger(
+            plan = state.plan,
+            guests = state.guests,
+            observation = state.observation,
+            elapsedMinutes = elapsedMin,
+            secondsSinceLastHostSpeech = (nowMs - lastHostSpeechAtMs) / 1000L,
+            secondsSinceLastToast = (nowMs - lastToastAtMs) / 1000L,
+            soloProfile = state.soloProfile
+        )
+        if (decision != null) launchHostLine(decision)
     }
 
     fun stopParty() {
         partyTickerJob?.cancel()
         partyTickerJob = null
+        hostLineJob?.cancel()
         remoteServer.stop()
         bluetoothServer.stop()
         localAudioAnalyzer.stop()
         rayaClient.stopListening()
-        skazClient.stopBackgroundMusic()
+        stopMusic()
         skazClient.stop()
         _uiState.update {
             it.copy(
                 isLive = false,
                 dimScreenForTripod = false,
-                isMusicPlaying = false,
+                floorState = FloorState.Idle,
+                isRecordingToastVideo = false,
+                cameraZoomRatio = 1f,
                 hostRemoteAddress = null,
                 hostBluetoothActive = false
             )
         }
+        persistActiveEvent()
     }
 
     fun setCameraZoom(ratio: Float) {
@@ -3620,19 +3761,14 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun announceGuestWantsToast(guestName: String) {
+        if (floorRefusal() != null) return
         val clean = guestName.trim().ifBlank { "наш гость" }
-        skazClient.stop()
-        if (_uiState.value.isMusicPlaying) {
-            skazClient.setBackgroundMusicVolume(0.10f)
-            cloudMusic.setPlexBackgroundVolume(0.10f)
-        }
-        _uiState.update { it.copy(floorState = FloorState.GuestSpeaking(clean)) }
-        speakAndLog(
-            text = "Внимание за стол! $clean хочет сказать тост! Друзья, передаю слово, а я замолкаю и слушаю.",
-            voiceId = ru.tamada.ipc.IpcConstants.Voices.TAMADA,
+        giveFloor(
+            guestName = clean,
+            isChild = isChildGuest(clean),
+            announcement = "Внимание за стол! $clean хочет сказать тост! Друзья, передаю слово, а я замолкаю и слушаю.",
             preSfxId = ru.tamada.ipc.IpcConstants.Sfx.GLASS_CLINK,
-            postSfxId = null,
-            source = "Пульт -> Тост ($clean)"
+            source = "Тост ($clean)"
         )
     }
 
@@ -3649,90 +3785,96 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
                 put("guests", JSONArray(st.guests.filter { it.isPresent }.map { it.name }))
             }.toString()
         }
-        val commandHandler: (JSONObject) -> String = { cmd ->
-            val action = cmd.optString("action", "")
-            val guestName = cmd.optString("guestName", "")
-            val value = cmd.optString("value", "")
-            val replyMsg = when (action) {
-                "guest_toast" -> {
-                    announceGuestWantsToast(guestName)
-                    "Объявили тост: $guestName"
-                }
-                "toast" -> {
-                    triggerAction(PartyDirector.ActionType.TOAST)
-                    "Запустили тост"
-                }
-                "open_floor" -> {
-                    askOpenFloor()
-                    "Спросили, кто хочет слово"
-                }
-                "gifts" -> {
-                    triggerAction(PartyDirector.ActionType.GIFT_TIME)
-                    "Объявили время подарков"
-                }
-                "game_adult" -> {
-                    triggerAction(PartyDirector.ActionType.GAME_ADULT)
-                    "Запустили шараду"
-                }
-                "game_kids" -> {
-                    triggerAction(PartyDirector.ActionType.GAME_KIDS)
-                    "Запустили игру для детей"
-                }
-                "dance" -> {
-                    startDanceBreak()
-                    "Запустили танцевальную паузу"
-                }
-                "music_toggle" -> {
-                    toggleBackgroundMusic()
-                    "Переключили музыку"
-                }
-                "silence" -> {
-                    interruptHostNow()
-                    "Тамада замолчал"
-                }
-                "zoom" -> {
-                    val z = value.toFloatOrNull() ?: 1f
-                    setCameraZoom(z)
-                    "Зум камеры: ${z.toInt()}x"
-                }
-                "flip_camera" -> {
-                    flipCamera()
-                    "Переключили камеру"
-                }
-                "sfx" -> {
-                    val q = when (value) {
-                        "glass_clink" -> "clinking wine glasses cheers"
-                        "applause" -> "warm crowd applause"
-                        "laughter" -> "friendly party laughter"
-                        else -> value
-                    }
-                    triggerSoundEffect(value, q, value)
-                    "Звук: $value"
-                }
-                else -> "Неизвестная команда: $action"
-            }
-            JSONObject().put("ok", true).put("message", replyMsg).toString()
-        }
+        // Commands arrive on network threads, while everything they touch lives on the main one.
+        val commandHandler: suspend (JSONObject) -> String = { cmd -> withContext(Dispatchers.Main) { runRemoteCommand(cmd) } }
 
         val httpAddr = remoteServer.start(viewModelScope, statusProvider, commandHandler)
         val btOk = bluetoothServer.start(viewModelScope, statusProvider, commandHandler)
         return httpAddr to btOk
     }
 
-    fun triggerAction(actionType: PartyDirector.ActionType) {
-        val state = _uiState.value
-        val target = when (actionType) {
-            PartyDirector.ActionType.GAME_KIDS ->
-                state.guests.filter { it.isChild }.randomOrNull()
-                    ?: state.guests.filter { it.likesSpotlight }.randomOrNull()
-            PartyDirector.ActionType.TOAST ->
-                state.guests.filter { !it.isChild && it.likesToasts }.minByOrNull { it.toastsCount }
-            PartyDirector.ActionType.GAME_ADULT,
-            PartyDirector.ActionType.CHECK_IN_QUIET_GUEST ->
-                state.guests.filter { it.likesSpotlight }.randomOrNull()
-            else -> state.guests.filter { it.likesSpotlight }.randomOrNull()
+    private fun runRemoteCommand(cmd: JSONObject): String {
+        val action = cmd.optString("action", "")
+        val guestName = cmd.optString("guestName", "")
+        val value = cmd.optString("value", "")
+        val replyMsg = when (action) {
+            "guest_toast" -> floorRefusal() ?: run {
+                announceGuestWantsToast(guestName)
+                "Объявили тост: $guestName"
+            }
+            "toast" -> {
+                triggerAction(PartyDirector.ActionType.TOAST)
+                "Запустили тост"
+            }
+            "open_floor" -> {
+                askOpenFloor()
+                "Спросили, кто хочет слово"
+            }
+            "gifts" -> {
+                triggerAction(PartyDirector.ActionType.GIFT_TIME)
+                "Объявили время подарков"
+            }
+            "game_adult" -> {
+                triggerAction(PartyDirector.ActionType.GAME_ADULT)
+                "Запустили шараду"
+            }
+            "game_kids" -> {
+                triggerAction(PartyDirector.ActionType.GAME_KIDS)
+                "Запустили игру для детей"
+            }
+            "dance" -> {
+                startDanceBreak()
+                "Запустили танцевальную паузу"
+            }
+            "music_toggle" -> {
+                toggleBackgroundMusic()
+                "Переключили музыку"
+            }
+            "silence" -> {
+                interruptHostNow()
+                "Тамада замолчал"
+            }
+            "zoom" -> {
+                val z = value.toFloatOrNull() ?: 1f
+                setCameraZoom(z)
+                "Зум камеры: ${z.toInt()}x"
+            }
+            "flip_camera" -> {
+                flipCamera()
+                "Переключили камеру"
+            }
+            "sfx" -> when (value) {
+                "glass_clink" -> "clinking wine glasses cheers" to "Звон бокалов"
+                "applause" -> "warm crowd applause" to "Аплодисменты"
+                "laughter" -> "friendly party laughter" to "Смех"
+                "drumroll" -> "short drumroll fanfare" to "Барабанная дробь"
+                else -> null
+            }?.let { (query, label) ->
+                triggerSoundEffect(value, query, label)
+                "Звук: $label"
+            } ?: "Неизвестный звук: $value"
+            else -> "Неизвестная команда: $action"
         }
-        val decision = director.buildDecision(
+        return JSONObject().put("ok", true).put("message", replyMsg).toString()
+    }
+
+    fun triggerAction(actionType: PartyDirector.ActionType) {
+        if (isGuestSpeaking()) {
+            _uiState.update { it.copy(extrasStatus = "🎙 Сейчас говорит гость — сначала нажмите «Закончил 👏»") }
+            return
+        }
+        launchHostLine(decisionFor(actionType))
+    }
+
+    private fun decisionFor(actionType: PartyDirector.ActionType): PartyDirector.DirectorDecision {
+        val state = _uiState.value
+        val atTable = state.guests.filter { it.isPresent && it.mood != GuestMood.AWAY }
+        val target = when (actionType) {
+            PartyDirector.ActionType.GAME_KIDS -> atTable.filter { it.isChild }.randomOrNull()
+            PartyDirector.ActionType.TOAST -> director.pickToastGuest(state.guests)
+            else -> atTable.filter { it.likesSpotlight }.randomOrNull()
+        }
+        return director.buildDecision(
             actionType = actionType,
             plan = state.plan,
             guests = state.guests,
@@ -3741,21 +3883,24 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             observation = state.observation,
             soloProfile = state.soloProfile
         )
-        viewModelScope.launch {
-            executeDecision(decision)
-        }
+    }
+
+    /** The newest request wins: a line still being written by the LLM is dropped. */
+    private fun launchHostLine(decision: PartyDirector.DirectorDecision) {
+        hostLineJob?.cancel()
+        hostLineJob = viewModelScope.launch { executeDecision(decision) }
     }
 
     private suspend fun executeDecision(decision: PartyDirector.DirectorDecision) {
         val cfg = _uiState.value.llmConfig
+        val wasLive = _uiState.value.isLive
         var line: String? = null
         var source = "Локальный сценарий"
 
         if (cfg.provider != LlmProviderType.RAYA_LOCAL) {
-            val attachedImage = if (cfg.enableCloudVision && cfg.provider.supportsVision) {
-                latestSnapshotBase64
-            } else {
-                null
+            val attachedImage = latestSnapshotBase64.takeIf {
+                cfg.enableCloudVision && cfg.provider.supportsVision &&
+                    System.currentTimeMillis() - latestSnapshotAtMs < SNAPSHOT_FRESH_MS
             }
             val llmRes = if (cfg.provider == LlmProviderType.CHATGPT_SUBSCRIPTION) {
                 chatGptSubClient.generate(
@@ -3804,21 +3949,11 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
 
         val finalLine = line ?: decision.fallbackLine
 
+        // While the line was being written a guest may have taken the floor, or the party may have ended.
+        if (isGuestSpeaking() || (wasLive && !_uiState.value.isLive)) return
+
         if (decision.actionType == PartyDirector.ActionType.TOAST) {
-            lastToastAtMs = System.currentTimeMillis()
-            val adultCount = _uiState.value.guests.count { !it.isChild }.coerceAtLeast(1)
-            _uiState.update { state ->
-                val updatedGuests = state.guests.map { g ->
-                    if (!g.isChild && g.mood != GuestMood.AWAY) g.copy(toastsCount = g.toastsCount + 1) else g
-                }
-                val updatedDrinks = state.plan.drinks.mapIndexed { idx, d ->
-                    if (idx == 0) d.copy(consumedServings = d.consumedServings + adultCount) else d
-                }
-                state.copy(
-                    guests = updatedGuests,
-                    plan = state.plan.copy(drinks = updatedDrinks)
-                )
-            }
+            countToastDrinks()
         } else if (decision.actionType == PartyDirector.ActionType.PACE_SLOWDOWN_WATER) {
             setPacingMode(PacingMode.SLOWED)
         }
@@ -3840,7 +3975,8 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         source: String
     ) {
         lastHostSpeechAtMs = System.currentTimeMillis()
-        skazClient.speak(
+        hostSpeechStartedAtMs = lastHostSpeechAtMs
+        val hasVoice = skazClient.speak(
             text = text,
             voiceId = voiceId,
             preSfxId = preSfxId,
@@ -3852,7 +3988,12 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
             text = text,
             source = source
         )
-        _uiState.update { it.copy(feed = listOf(item) + it.feed.take(29)) }
+        _uiState.update {
+            it.copy(
+                feed = listOf(item) + it.feed.take(29),
+                extrasStatus = if (hasVoice) it.extrasStatus else "🔇 Голоса нет: установите Skaz или синтез речи Android (Настройки → Синтез речи)"
+            )
+        }
     }
 
     override fun onCleared() {
@@ -3867,5 +4008,17 @@ class TamadaViewModel(application: Application) : AndroidViewModel(application) 
         runCatching { mediaRecorder?.release() }
         rayaClient.disconnect()
         skazClient.disconnect()
+    }
+
+    private companion object {
+        const val TAG = "TamadaViewModel"
+        // The slowest snapshot interval is a minute.
+        const val SNAPSHOT_FRESH_MS = 90_000L
+
+        fun nearestHoursRu(hours: Int): String = when {
+            hours <= 1 -> "ближайший час"
+            hours in 2..4 -> "ближайшие $hours часа"
+            else -> "ближайшие $hours часов"
+        }
     }
 }

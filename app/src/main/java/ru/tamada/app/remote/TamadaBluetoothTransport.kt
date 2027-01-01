@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +20,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object TamadaBluetoothProtocol {
     const val SERVICE_NAME = "TamadaHostBT"
@@ -38,47 +40,64 @@ class TamadaBluetoothServer(private val context: Context) {
 
     private var serverJob: Job? = null
     private var serverSocket: BluetoothServerSocket? = null
+    private val clientSockets = ConcurrentHashMap.newKeySet<BluetoothSocket>()
 
     @SuppressLint("MissingPermission")
     fun start(
         scope: CoroutineScope,
         statusJsonProvider: () -> String,
-        onCommand: (JSONObject) -> String
+        onCommand: suspend (JSONObject) -> String
     ): Boolean {
         stop()
         val adapter = getBluetoothAdapter(context) ?: return false
-        if (!adapter.isEnabled) return false
+        // Opened here, not in the coroutine, so a denied BLUETOOTH_CONNECT is reported as "not running".
+        val ss = try {
+            if (!adapter.isEnabled) return false
+            adapter.listenUsingRfcommWithServiceRecord(
+                TamadaBluetoothProtocol.SERVICE_NAME,
+                TamadaBluetoothProtocol.SERVICE_UUID
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Bluetooth server not started: ${e.message}")
+            return false
+        }
+        serverSocket = ss
+        Log.i(TAG, "Bluetooth RFCOMM server listening (${TamadaBluetoothProtocol.SERVICE_NAME})")
 
         serverJob = scope.launch(Dispatchers.IO) {
             try {
-                val ss = adapter.listenUsingRfcommWithServiceRecord(
-                    TamadaBluetoothProtocol.SERVICE_NAME,
-                    TamadaBluetoothProtocol.SERVICE_UUID
-                )
-                serverSocket = ss
-                Log.i(TAG, "Bluetooth RFCOMM server listening (${TamadaBluetoothProtocol.SERVICE_NAME})")
-
                 while (isActive) {
                     val socket = try {
                         ss.accept()
                     } catch (_: Exception) {
                         break
                     }
+                    clientSockets.add(socket)
                     launch(Dispatchers.IO) {
-                        handleClient(socket, statusJsonProvider, onCommand)
+                        // The remote walking out of range must not take the Host app down.
+                        try {
+                            handleClient(socket, statusJsonProvider, onCommand)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Bluetooth client dropped: ${e.message}")
+                        } finally {
+                            clientSockets.remove(socket)
+                            runCatching { socket.close() }
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Bluetooth server error: ${e.message}")
+            } finally {
+                runCatching { ss.close() }
             }
         }
         return true
     }
 
-    private fun handleClient(
+    private suspend fun handleClient(
         socket: BluetoothSocket,
         statusJsonProvider: () -> String,
-        onCommand: (JSONObject) -> String
+        onCommand: suspend (JSONObject) -> String
     ) {
         socket.use { s ->
             val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
@@ -108,6 +127,9 @@ class TamadaBluetoothServer(private val context: Context) {
         serverSocket = null
         serverJob?.cancel()
         serverJob = null
+        // readLine() ignores coroutine cancellation: closing the socket is what ends the session.
+        clientSockets.forEach { runCatching { it.close() } }
+        clientSockets.clear()
     }
 
     companion object {

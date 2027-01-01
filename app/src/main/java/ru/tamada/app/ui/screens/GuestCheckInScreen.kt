@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.Button
@@ -22,7 +21,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -317,9 +315,11 @@ fun GuestCheckInScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { onRemoveGuest(guest.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить гостя")
-                        }
+                        DeleteButton(
+                            question = "Убрать гостя ${guest.name}?",
+                            explanation = "Гость исчезнет из этого мероприятия, но останется в общем справочнике.",
+                            onConfirmed = { onRemoveGuest(guest.id) }
+                        )
                     }
 
                     // Quick inline controls: Presence toggle + Alcohol toggle + Telegram ping

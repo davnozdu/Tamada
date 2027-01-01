@@ -24,21 +24,21 @@ enum class LlmProviderType(
     OPENAI_CHATGPT(
         titleRu = "OpenAI (API-ключ)",
         defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModel = "gpt-4o-mini",
+        defaultModel = "gpt-6-luna",
         requiresApiKey = true,
         supportsVision = true
     ),
     DEEPSEEK(
         titleRu = "DeepSeek",
         defaultBaseUrl = "https://api.deepseek.com/v1",
-        defaultModel = "deepseek-chat",
+        defaultModel = "deepseek-flash",
         requiresApiKey = true,
-        supportsVision = false
+        supportsVision = true
     ),
     GEMINI(
         titleRu = "Gemini (OpenAI API)",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-3.5-flash-lite",
         requiresApiKey = true,
         supportsVision = true
     ),

@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,8 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,11 +29,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,8 +85,44 @@ class MainActivity : ComponentActivity() {
                 val vm: TamadaViewModel = viewModel()
                 val state by vm.uiState.collectAsStateWithLifecycle()
 
-                var rootDest by remember { mutableStateOf(RootDestination.HOME_EVENTS) }
-                var settingsReturnTo by remember { mutableStateOf(RootDestination.HOME_EVENTS) }
+                // Saveable: a live party must not end up behind the home screen after a configuration change.
+                var rootDest by rememberSaveable {
+                    mutableStateOf(if (vm.uiState.value.isLive) RootDestination.EVENT_DETAIL else RootDestination.HOME_EVENTS)
+                }
+                var settingsReturnTo by rememberSaveable { mutableStateOf(RootDestination.HOME_EVENTS) }
+                var confirmLeaveLive by remember { mutableStateOf(false) }
+
+                fun leaveEvent() {
+                    if (state.isLive) confirmLeaveLive = true else rootDest = RootDestination.HOME_EVENTS
+                }
+
+                // Without these the system Back gesture closed the app, party and all.
+                BackHandler(enabled = rootDest != RootDestination.HOME_EVENTS) {
+                    when (rootDest) {
+                        RootDestination.APP_SETTINGS -> rootDest = settingsReturnTo
+                        RootDestination.EVENT_DETAIL ->
+                            if (state.dimScreenForTripod) vm.toggleTripodDimScreen() else leaveEvent()
+                        else -> rootDest = RootDestination.HOME_EVENTS
+                    }
+                }
+
+                if (confirmLeaveLive) {
+                    AlertDialog(
+                        onDismissRequest = { confirmLeaveLive = false },
+                        title = { Text("Завершить эфир?") },
+                        text = { Text("Тамада замолчит, музыка и пульт отключатся.") },
+                        confirmButton = {
+                            Button(onClick = {
+                                confirmLeaveLive = false
+                                vm.stopParty()
+                                rootDest = RootDestination.HOME_EVENTS
+                            }) { Text("Завершить") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmLeaveLive = false }) { Text("Остаться") }
+                        }
+                    )
+                }
 
                 var hasCameraPermission by remember {
                     mutableStateOf(
@@ -102,8 +143,7 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.OpenDocument()
                 ) { uri ->
                     if (uri != null) {
-                        vm.importEventFromUri(uri)
-                        rootDest = RootDestination.EVENT_DETAIL
+                        vm.importEventFromUri(uri) { rootDest = RootDestination.EVENT_DETAIL }
                     }
                 }
 
@@ -246,10 +286,7 @@ class MainActivity : ComponentActivity() {
                                     TopAppBar(
                                         title = { Text(state.eventTitle.ifBlank { "Мероприятие" }) },
                                         navigationIcon = {
-                                            IconButton(onClick = {
-                                                if (state.isLive) vm.stopParty()
-                                                rootDest = RootDestination.HOME_EVENTS
-                                            }) {
+                                            IconButton(onClick = ::leaveEvent) {
                                                 Icon(
                                                     Icons.AutoMirrored.Filled.ArrowBack,
                                                     contentDescription = "Все мероприятия"
@@ -379,6 +416,8 @@ class MainActivity : ComponentActivity() {
                                         onAskOpenFloor = vm::askOpenFloor,
                                         onConfirmGuestFloor = { guestName -> vm.confirmGuestFloor(guestName) },
                                         onFinishGuestFloor = vm::finishGuestFloorAndThank,
+                                        onDeclineGuestFloor = vm::declineGuestFloor,
+                                        onCancelFloor = vm::cancelFloor,
                                         onTriggerSfx = vm::triggerSoundEffect,
                                         onToggleMusic = vm::toggleBackgroundMusic,
                                         onSetZoom = vm::setCameraZoom,

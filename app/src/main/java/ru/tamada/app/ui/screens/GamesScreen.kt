@@ -2,7 +2,6 @@ package ru.tamada.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,15 +79,9 @@ fun GamesScreen(
     val card = state.activeGameCard
     var secretOverlayOpen by remember { mutableStateOf(false) }
     var secretRevealed by remember { mutableStateOf(false) }
-    var pendingSpeechLang by remember { mutableStateOf<PartyLanguage?>(null) }
-    val voiceGameLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            onSpokenGameAnswer(spoken, pendingSpeechLang)
-        }
-    }
+    // Saveable: the dictation dialog is another app and may outlive this screen.
+    var pendingSpeechLang by rememberSaveable { mutableStateOf<PartyLanguage?>(null) }
+    val dictate = rememberDictation { spoken -> onSpokenGameAnswer(spoken, pendingSpeechLang) }
     val bookPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -248,7 +242,7 @@ fun GamesScreen(
         }
 
         // Category chips (automatically filtered for Solo 1-on-1 & 18+ mode!)
-        val allow18 = state.plan.scenario.isAdult18Plus
+        val allow18 = state.plan.scenario.safeFor(state.guests).isAdult18Plus
         val visibleCategories = GameCategory.entries.filter { cat ->
             (!isSolo || cat.soloFriendly) &&
                 (allow18 || cat != GameCategory.DRINKING_GAMES)
@@ -342,12 +336,7 @@ fun GamesScreen(
                         Button(
                             onClick = {
                                 pendingSpeechLang = lang
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.bcp47)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи ответ (${lang.label}) или «кинь кубики»")
-                                }
-                                runCatching { voiceGameLauncher.launch(intent) }
+                                dictate(lang.bcp47, "Скажи ответ (${lang.label}) или «кинь кубики»")
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -366,12 +355,7 @@ fun GamesScreen(
                                 Button(
                                     onClick = {
                                         pendingSpeechLang = lang
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.bcp47)
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak answer (${lang.label})")
-                                        }
-                                        runCatching { voiceGameLauncher.launch(intent) }
+                                        dictate(lang.bcp47, "Speak answer (${lang.label})")
                                     }
                                 ) {
                                     Text("🎙 ${lang.label}")

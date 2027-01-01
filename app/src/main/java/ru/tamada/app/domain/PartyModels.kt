@@ -84,6 +84,14 @@ data class ScenarioSettings(
         randomToastInterval -> "Случайно (от $toastIntervalMinutes мин)"
         else -> "Раз в $toastIntervalMinutes мин"
     }
+
+    /** The 18+ switches step back while a child is at the table, whatever the host chose for the evening. */
+    fun safeFor(guests: List<Guest>): ScenarioSettings =
+        if (guests.any { it.isChild && it.isPresent }) {
+            copy(isAdult18Plus = false, allowSpicyJokes = false, allowProfanity = false)
+        } else {
+            this
+        }
 }
 
 enum class PartyPhase(val titleRu: String) {

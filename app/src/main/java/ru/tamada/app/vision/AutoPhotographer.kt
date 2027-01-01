@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import ru.tamada.app.audio.RoomSoundMeter
 import java.io.File
 
 data class CapturedMoment(
@@ -33,7 +34,7 @@ class AutoPhotographer(private val context: Context) {
         if (!enabled) return false
         if (peopleCount < 1) return false
         // Lively chatter / laughter / toast peak + 3-minute cooldown so we don't spam photos
-        if (roomEnergyDb < -24f) return false
+        if (roomEnergyDb < RoomSoundMeter.LIVELY_DB) return false
         return (nowMs - lastAutoCaptureMs) >= 180_000L
     }
 

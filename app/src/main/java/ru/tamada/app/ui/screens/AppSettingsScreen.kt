@@ -142,7 +142,7 @@ fun AppSettingsScreen(
                     OutlinedTextField(
                         value = state.llmConfig.model,
                         onValueChange = onUpdateLlmModel,
-                        label = { Text("Модель (gpt-4o-mini / deepseek-chat / gemini-2.5-flash)") },
+                        label = { Text("Модель (например, ${state.llmConfig.provider.defaultModel})") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -255,6 +255,10 @@ fun AppSettingsScreen(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    "В общей группе сделайте бота администратором: иначе Telegram не покажет ему кубики и обычные сообщения гостей.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onVerifyTelegramBot,
@@ -360,6 +364,7 @@ fun AppSettingsScreen(
                     onValueChange = onUpdatePlexToken,
                     label = { Text("X-Plex-Token") },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(

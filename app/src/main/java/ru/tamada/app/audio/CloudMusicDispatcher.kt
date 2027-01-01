@@ -49,7 +49,8 @@ class PlexConfigStore(context: Context) {
 data class PlexPlayResult(
     val started: Boolean,
     val trackTitle: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val cancelled: Boolean = false
 )
 
 data class CloudTrackInfo(
@@ -69,6 +70,10 @@ data class CloudTrackInfo(
 class CloudMusicDispatcher(private val context: Context) {
 
     private var plexPlayer: MediaPlayer? = null
+    private var plexRequest = 0
+
+    /** Called on the main thread when a Plex track has played to its end. */
+    var onPlexTrackFinished: () -> Unit = {}
 
     suspend fun testPlexServer(serverUrl: String, token: String): Result<String> = withContext(Dispatchers.IO) {
         val base = serverUrl.trim().trimEnd('/')
@@ -122,6 +127,7 @@ class CloudMusicDispatcher(private val context: Context) {
         if (base.isBlank() || tok.isBlank()) {
             return@withContext PlexPlayResult(false, errorMessage = "Настройте Plex URL и токен в ⚙️ Настройках")
         }
+        val request = beginPlexRequest()
         runCatching {
             val encodedTok = URLEncoder.encode(tok, "UTF-8")
             val trimmedQ = query.trim()
@@ -154,20 +160,28 @@ class CloudMusicDispatcher(private val context: Context) {
             }
 
             val streamUrl = "$base$partKey?X-Plex-Token=$encodedTok"
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
+            val level = volume.coerceIn(0.05f, 1f)
+            val mp = MediaPlayer()
+            try {
+                mp.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                setDataSource(streamUrl)
-                setVolume(volume.coerceIn(0.05f, 1f), volume.coerceIn(0.05f, 1f))
-                setOnCompletionListener { stopPlexBackground() }
-                prepare()
-                start()
+                mp.setDataSource(streamUrl)
+                mp.setVolume(level, level)
+                mp.setOnCompletionListener {
+                    if (releaseIfCurrent(mp)) onPlexTrackFinished()
+                }
+                mp.prepare()
+            } catch (e: Exception) {
+                mp.release()
+                throw e
             }
-            replacePlexPlayer(mp)
+            if (!startIfStillWanted(mp, request)) {
+                return@runCatching PlexPlayResult(false, cancelled = true, errorMessage = "Музыку уже остановили")
+            }
             val yearSuffix = if (year > 1900) " ($year)" else ""
             val fullTitle = if (artist.isNotBlank()) "$artist — $title$yearSuffix" else "$title$yearSuffix"
             PlexPlayResult(started = true, trackTitle = fullTitle)
@@ -177,13 +191,12 @@ class CloudMusicDispatcher(private val context: Context) {
     }
 
     private fun findPlexTrackDirect(base: String, encodedTok: String, query: String): JSONObject? {
-        if (query.isBlank()) return null
-        val encodedQ = URLEncoder.encode(query, "UTF-8")
+        val (artist, title) = splitArtistAndTitle(query)
+        if (title.isBlank()) return null
+        val encodedQ = URLEncoder.encode(title, "UTF-8")
         val json = plexGetJson("$base/search?query=$encodedQ&type=10&X-Plex-Token=$encodedTok") ?: return null
         val meta = json.optJSONObject("MediaContainer")?.optJSONArray("Metadata") ?: return null
-        if (meta.length() == 0) return null
-        val idx = (0 until meta.length().coerceAtMost(5)).random()
-        return meta.optJSONObject(idx)
+        return pickTrack((0 until meta.length()).mapNotNull { meta.optJSONObject(it) }, artist)
     }
 
     private fun findPlexTrackByMetadata(base: String, encodedTok: String, query: String): JSONObject? {
@@ -274,12 +287,32 @@ class CloudMusicDispatcher(private val context: Context) {
     }
 
     @Synchronized
-    private fun replacePlexPlayer(newPlayer: MediaPlayer) {
-        runCatching {
-            plexPlayer?.stop()
-            plexPlayer?.release()
+    private fun beginPlexRequest(): Int = ++plexRequest
+
+    /** Loading takes seconds: by then the music may have been stopped or another track requested. */
+    @Synchronized
+    private fun startIfStillWanted(player: MediaPlayer, request: Int): Boolean {
+        if (request != plexRequest) {
+            player.release()
+            return false
         }
-        plexPlayer = newPlayer
+        releaseCurrentPlayer()
+        plexPlayer = player
+        player.start()
+        return true
+    }
+
+    @Synchronized
+    private fun releaseIfCurrent(player: MediaPlayer): Boolean {
+        if (plexPlayer !== player) return false
+        releaseCurrentPlayer()
+        return true
+    }
+
+    private fun releaseCurrentPlayer() {
+        runCatching { plexPlayer?.stop() }
+        runCatching { plexPlayer?.release() }
+        plexPlayer = null
     }
 
     @Synchronized
@@ -290,11 +323,8 @@ class CloudMusicDispatcher(private val context: Context) {
 
     @Synchronized
     fun stopPlexBackground() {
-        runCatching {
-            plexPlayer?.stop()
-            plexPlayer?.release()
-        }
-        plexPlayer = null
+        plexRequest++ // also cancels a track that is still loading
+        releaseCurrentPlayer()
     }
 
     /**
@@ -373,11 +403,16 @@ class CloudMusicDispatcher(private val context: Context) {
      * Gently pauses external cloud players (Spotify / YouTube Music / Apple Music)
      * when a toast begins or when the dance time limit expires.
      */
-    fun pauseExternalCloudPlayer() {
+    fun pauseExternalCloudPlayer() = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+
+    /** Continues what [pauseExternalCloudPlayer] interrupted. */
+    fun resumeExternalCloudPlayer() = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+
+    private fun sendMediaKey(keyCode: Int) {
         runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         }
     }
 
@@ -386,5 +421,24 @@ class CloudMusicDispatcher(private val context: Context) {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    companion object {
+        /** «ABBA — Waterloo (Pop)» -> ABBA, Waterloo; a request without an artist is all title. */
+        internal fun splitArtistAndTitle(query: String): Pair<String?, String> {
+            val parts = query.trim().split(" — ", limit = 2)
+            return if (parts.size == 2) parts[0].trim() to parts[1].trim() else null to query.trim()
+        }
+
+        /** Plex returns the best match first; a named artist outweighs its order. */
+        internal fun pickTrack(found: List<JSONObject>, artist: String?): JSONObject? {
+            if (artist == null) return found.firstOrNull()
+            return found.firstOrNull { track ->
+                listOf("grandparentTitle", "originalTitle").any { field ->
+                    val name = track.optString(field)
+                    name.isNotBlank() && (name.contains(artist, ignoreCase = true) || artist.contains(name, ignoreCase = true))
+                }
+            } ?: found.firstOrNull()
+        }
     }
 }

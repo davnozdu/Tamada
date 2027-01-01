@@ -41,7 +41,7 @@ class EventStorage(private val context: Context) {
             put("eveningStyle", profile.eveningStyle)
             put("characterAndTopics", profile.characterAndTopics)
         }
-        runCatching { soloProfileFile.writeText(obj.toString(2), Charsets.UTF_8) }
+        runCatching { soloProfileFile.writeAtomically(obj.toString(2)) }
     }
 
     fun loadSoloProfile(): SoloProfile {
@@ -68,7 +68,7 @@ class EventStorage(private val context: Context) {
         val updated = event.copy(updatedAtMs = System.currentTimeMillis())
         val file = File(eventsDir, "${updated.id}.json")
         runCatching {
-            file.writeText(eventToJson(updated).toString(2), Charsets.UTF_8)
+            file.writeAtomically(eventToJson(updated).toString(2))
             setActiveEventId(updated.id)
         }
     }
@@ -93,10 +93,16 @@ class EventStorage(private val context: Context) {
     }
 
     fun importEventFromJson(rawJson: String): Result<EventCard> = runCatching {
-        val parsed = eventFromJson(JSONObject(rawJson))
+        val json = JSONObject(rawJson)
+        require(json.has("plan") && json.has("guests")) { "это не карточка мероприятия Тамады" }
+        val parsed = eventFromJson(json)
         val imported = parsed.copy(
             id = UUID.randomUUID().toString(),
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            // Voice and face samples stayed on the phone the card was exported from.
+            guests = parsed.guests.map {
+                it.copy(voiceEnrolled = false, faceCaptured = false, voiceSamplePath = null, facePhotoPath = null)
+            }
         )
         saveEvent(imported)
         imported.guests.forEach { upsertGuestInDirectory(it) }
@@ -124,13 +130,21 @@ class EventStorage(private val context: Context) {
         }
         val clean = guest.copy(isPresent = true, toastsCount = 0, mood = GuestMood.ACTIVE)
         if (idx >= 0) {
-            current[idx] = clean
+            // Adding a familiar name by hand must not erase the Telegram, voice and face already on file.
+            val known = current[idx]
+            current[idx] = clean.copy(
+                telegramChatId = clean.telegramChatId ?: known.telegramChatId,
+                voiceEnrolled = clean.voiceEnrolled || known.voiceEnrolled,
+                voiceSamplePath = clean.voiceSamplePath ?: known.voiceSamplePath,
+                faceCaptured = clean.faceCaptured || known.faceCaptured,
+                facePhotoPath = clean.facePhotoPath ?: known.facePhotoPath
+            )
         } else {
             current.add(clean)
         }
         val arr = JSONArray()
         current.forEach { arr.put(guestToJson(it)) }
-        runCatching { guestDirFile.writeText(arr.toString(2), Charsets.UTF_8) }
+        runCatching { guestDirFile.writeAtomically(arr.toString(2)) }
     }
 
     // === JSON Serialization ===
@@ -152,7 +166,7 @@ class EventStorage(private val context: Context) {
             }
         }
         return EventCard(
-            id = obj.optString("id", UUID.randomUUID().toString()),
+            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
             title = obj.optString("title", "Мероприятие"),
             createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
             updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
@@ -261,7 +275,7 @@ class EventStorage(private val context: Context) {
         return PartyPlan(
             title = obj.optString("title", "Новогодний вечер"),
             mode = enumOrDefault(obj.optString("mode"), PartyMode.FAMILY),
-            durationMinutes = obj.optInt("durationMinutes", 180),
+            durationMinutes = obj.optInt("durationMinutes", 180).coerceIn(60, 480),
             drinks = drinks,
             tableMenuText = obj.optString("tableMenuText", ""),
             pacingMode = enumOrDefault(obj.optString("pacingMode"), PacingMode.NORMAL),

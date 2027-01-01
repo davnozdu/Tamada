@@ -59,7 +59,7 @@ class CustomGamesStorage(context: Context) {
                 put("preSfxId", c.preSfxId)
             })
         }
-        runCatching { file.writeText(arr.toString(2), Charsets.UTF_8) }
+        runCatching { file.writeAtomically(arr.toString(2)) }
         return merged
     }
 }

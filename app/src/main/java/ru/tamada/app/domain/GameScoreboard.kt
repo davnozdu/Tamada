@@ -25,6 +25,39 @@ data class GameScoreboardState(
     val activePlayerName: String
         get() = players.getOrElse(currentPlayerIndex.coerceIn(0, (players.size - 1).coerceAtLeast(0))) { "Игрок 1" }
 
+    val isFinished: Boolean get() = roundsPlayed >= targetRounds
+
+    /** Counts a played round. The round after a finished match opens a new one from zero. */
+    fun afterRound(verdict: AnswerVerdict): GameScoreboardState {
+        val current = if (isFinished) fresh() else this
+        return when (mode) {
+            GameCompetitionMode.TEAM_VS_PHONE -> current.copy(
+                teamScore = current.teamScore + if (verdict == AnswerVerdict.CORRECT) 1 else 0,
+                phoneScore = current.phoneScore + if (verdict == AnswerVerdict.WRONG) 1 else 0,
+                roundsPlayed = current.roundsPlayed + 1
+            )
+            GameCompetitionMode.INDIVIDUAL_TURNS -> {
+                val player = current.activePlayerName
+                val point = if (verdict == AnswerVerdict.CORRECT) 1 else 0
+                current.copy(
+                    playerScores = current.playerScores + (player to (current.playerScores[player] ?: 0) + point),
+                    currentPlayerIndex = (current.currentPlayerIndex + 1) % current.players.size.coerceAtLeast(1),
+                    roundsPlayed = current.roundsPlayed + 1
+                )
+            }
+        }
+    }
+
+    /** The same mode and players with an empty score. */
+    fun fresh(players: List<String> = this.players): GameScoreboardState = copy(
+        players = players,
+        currentPlayerIndex = 0,
+        playerScores = emptyMap(),
+        teamScore = 0,
+        phoneScore = 0,
+        roundsPlayed = 0
+    )
+
     fun leaderboardText(): String {
         return when (mode) {
             GameCompetitionMode.TEAM_VS_PHONE ->

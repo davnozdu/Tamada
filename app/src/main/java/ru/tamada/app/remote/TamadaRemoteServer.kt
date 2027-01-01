@@ -4,14 +4,16 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -34,13 +36,15 @@ class TamadaRemoteServer(
     fun start(
         scope: CoroutineScope,
         statusJsonProvider: () -> String,
-        onCommand: (JSONObject) -> String
+        onCommand: suspend (JSONObject) -> String
     ): String {
         stop()
         val ip = getLocalIpv4Address() ?: "127.0.0.1"
         serverJob = scope.launch(Dispatchers.IO) {
+            var listening: ServerSocket? = null
             try {
                 val ss = ServerSocket(port)
+                listening = ss
                 ss.soTimeout = 1000
                 serverSocket = ss
                 registerNsd(port)
@@ -55,48 +59,58 @@ class TamadaRemoteServer(
                         break
                     }
                     launch(Dispatchers.IO) {
-                        handleClient(client, statusJsonProvider, onCommand)
+                        // One broken or silent client must never take the Host app down.
+                        try {
+                            handleClient(client, statusJsonProvider, onCommand)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Client dropped: ${e.message}")
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Server error: ${e.message}")
+            } finally {
+                runCatching { listening?.close() }
             }
         }
         return "$ip:$port"
     }
 
-    private fun handleClient(
+    private suspend fun handleClient(
         socket: java.net.Socket,
         statusJsonProvider: () -> String,
-        onCommand: (JSONObject) -> String
+        onCommand: suspend (JSONObject) -> String
     ) {
         socket.use { s ->
             s.soTimeout = 5000
-            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
+            val input = BufferedInputStream(s.getInputStream())
+            val requestLine = readHeaderLine(input) ?: return
             val parts = requestLine.split(" ")
             val method = parts.getOrElse(0) { "GET" }
             val path = parts.getOrElse(1) { "/" }.substringBefore("?")
 
             var contentLength = 0
             while (true) {
-                val header = reader.readLine() ?: break
+                val header = readHeaderLine(input) ?: break
                 if (header.isEmpty()) break
                 if (header.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
                 }
             }
 
-            val bodyStr = if (contentLength > 0) {
-                val buf = CharArray(contentLength.coerceAtMost(32_768))
-                var totalRead = 0
-                while (totalRead < buf.size) {
-                    val r = reader.read(buf, totalRead, buf.size - totalRead)
-                    if (r <= 0) break
-                    totalRead += r
-                }
-                String(buf, 0, totalRead)
-            } else ""
+            // Content-Length counts BYTES: Cyrillic letters take two each, so the body is read as bytes.
+            val body = ByteArray(contentLength.coerceIn(0, MAX_BODY_BYTES))
+            var totalRead = 0
+            while (totalRead < body.size) {
+                val r = input.read(body, totalRead, body.size - totalRead)
+                if (r < 0) break
+                totalRead += r
+            }
+            val bodyStr = String(body, 0, totalRead, Charsets.UTF_8)
 
             val responseJson = when {
                 method == "GET" && path == "/status" -> statusJsonProvider()
@@ -110,12 +124,23 @@ class TamadaRemoteServer(
             val bytes = responseJson.toByteArray(Charsets.UTF_8)
             val http = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: application/json; charset=utf-8\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
                 "Content-Length: ${bytes.size}\r\n" +
                 "Connection: close\r\n\r\n"
             s.getOutputStream().write(http.toByteArray(Charsets.UTF_8))
             s.getOutputStream().write(bytes)
             s.getOutputStream().flush()
+        }
+    }
+
+    /** Reads one CRLF-terminated header line; null at end of stream. */
+    private fun readHeaderLine(input: InputStream): String? {
+        val line = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (line.size() == 0) null else line.toString("UTF-8")
+            if (b == '\n'.code) return line.toString("UTF-8").trimEnd('\r')
+            if (line.size() >= MAX_HEADER_BYTES) throw java.io.IOException("Header line too long")
+            line.write(b)
         }
     }
 
@@ -154,29 +179,35 @@ class TamadaRemoteServer(
 
     companion object {
         private const val TAG = "TamadaRemoteServer"
+        private const val MAX_BODY_BYTES = 32_768
+        private const val MAX_HEADER_BYTES = 8_192
         const val DEFAULT_PORT = 8765
         const val SERVICE_TYPE = "_tamada._tcp."
 
+        /** Interfaces another phone in the room can reach: Wi-Fi, hotspot, Ethernet. Mobile data is not one. */
+        private val LAN_INTERFACE_PREFIXES = listOf("wlan", "swlan", "ap", "softap", "eth")
+
         fun getLocalIpv4Address(): String? {
             return runCatching {
-                val interfaces = NetworkInterface.getNetworkInterfaces()
-                var fallback: String? = null
-                while (interfaces.hasMoreElements()) {
-                    val nif = interfaces.nextElement()
+                val candidates = mutableListOf<Pair<String, String>>()
+                for (nif in NetworkInterface.getNetworkInterfaces()) {
                     if (!nif.isUp || nif.isLoopback) continue
-                    val addrs = nif.inetAddresses
-                    while (addrs.hasMoreElements()) {
-                        val addr = addrs.nextElement()
+                    for (addr in nif.inetAddresses) {
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                            val ip = addr.hostAddress ?: continue
-                            // Prefer Wi-Fi / Hotspot LAN ranges
-                            if (ip.startsWith("192.168.") || ip.startsWith("10.")) return ip
-                            if (fallback == null) fallback = ip
+                            addr.hostAddress?.let { candidates.add(nif.name to it) }
                         }
                     }
                 }
-                fallback
+                pickLanAddress(candidates)
             }.getOrNull()
+        }
+
+        /** [candidates] are (interface name, IPv4) pairs. Carriers also hand out 10.x, so the name decides first. */
+        internal fun pickLanAddress(candidates: List<Pair<String, String>>): String? {
+            val lan = candidates.firstOrNull { (name, _) ->
+                LAN_INTERFACE_PREFIXES.any { name.startsWith(it, ignoreCase = true) }
+            }
+            return (lan ?: candidates.firstOrNull { it.second.startsWith("192.168.") } ?: candidates.firstOrNull())?.second
         }
     }
 }

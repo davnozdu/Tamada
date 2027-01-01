@@ -20,16 +20,25 @@ data class TelegramDiscoveredChat(
     val isGroup: Boolean
 )
 
+/** @param senderId who wrote it: in a group [chatId] is the group, and in a private chat both are the same */
 data class TelegramIncomingUpdate(
     val updateId: Long,
     val chatId: String,
+    val senderId: String,
     val displayName: String,
     val username: String?,
     val isGroup: Boolean,
     val text: String?,
     val photoFileId: String?,
     val voiceFileId: String?,
-    val diceValue: Int? = null
+    val diceValue: Int? = null,
+    val sentAtMs: Long = 0L
+)
+
+/** @param lastUpdateId the newest update seen, including kinds the app skips: otherwise they come back forever. */
+data class TelegramPoll(
+    val updates: List<TelegramIncomingUpdate>,
+    val lastUpdateId: Long
 )
 
 data class TelegramConfig(
@@ -122,64 +131,55 @@ class TelegramBotClient {
         }
     }
 
-    suspend fun pollUpdates(botToken: String, offset: Long): Result<List<TelegramIncomingUpdate>> =
+    suspend fun pollUpdates(botToken: String, offset: Long): Result<TelegramPoll> =
         withContext(Dispatchers.IO) {
             val token = botToken.trim()
             if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Введите токен бота"))
             runCatching {
-                val url = "https://api.telegram.org/bot$token/getUpdates?offset=$offset&limit=30"
-                val raw = getRequest(url)
-                val json = JSONObject(raw)
-                if (!json.optBoolean("ok", false)) {
-                    error(json.optString("description", "Ошибка getUpdates"))
-                }
-                val arr = json.optJSONArray("result")
-                buildList {
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val upd = arr.optJSONObject(i) ?: continue
-                            val updateId = upd.optLong("update_id", 0L)
-                            val msg = upd.optJSONObject("message") ?: continue
-                            val chat = msg.optJSONObject("chat") ?: continue
-                            val chatId = chat.optLong("id", 0L)
-                            if (chatId == 0L) continue
-                            val type = chat.optString("type", "private")
-                            val isGroup = type == "group" || type == "supergroup"
-                            val from = msg.optJSONObject("from") ?: chat
-                            val displayName = listOf(
-                                from.optString("first_name", ""),
-                                from.optString("last_name", "")
-                            ).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Гость $chatId" }
-                            val username = from.optString("username", "").ifBlank { null }
-                            val text = msg.optString("text", "").ifBlank { null }
-
-                            val photos = msg.optJSONArray("photo")
-                            val photoFileId = if (photos != null && photos.length() > 0) {
-                                photos.optJSONObject(photos.length() - 1)?.optString("file_id", "")?.ifBlank { null }
-                            } else null
-
-                            val voiceFileId = msg.optJSONObject("voice")?.optString("file_id", "")?.ifBlank { null }
-                            val diceObj = msg.optJSONObject("dice")
-                            val diceVal = if (diceObj != null) diceObj.optInt("value", 0).takeIf { it > 0 } else null
-
-                            add(
-                                TelegramIncomingUpdate(
-                                    updateId = updateId,
-                                    chatId = chatId.toString(),
-                                    displayName = displayName,
-                                    username = username,
-                                    isGroup = isGroup,
-                                    text = text,
-                                    photoFileId = photoFileId,
-                                    voiceFileId = voiceFileId,
-                                    diceValue = diceVal
-                                )
-                            )
-                        }
-                    }
-                }
+                parseUpdates(getRequest("https://api.telegram.org/bot$token/getUpdates?offset=$offset&limit=30"))
             }
         }
+
+    internal fun parseUpdates(raw: String): TelegramPoll {
+        val json = JSONObject(raw)
+        if (!json.optBoolean("ok", false)) {
+            error(json.optString("description", "Ошибка getUpdates"))
+        }
+        val arr = json.optJSONArray("result") ?: JSONArray()
+        val items = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        return TelegramPoll(
+            updates = items.mapNotNull(::parseMessage),
+            lastUpdateId = items.maxOfOrNull { it.optLong("update_id", 0L) } ?: 0L
+        )
+    }
+
+    private fun parseMessage(upd: JSONObject): TelegramIncomingUpdate? {
+        val msg = upd.optJSONObject("message") ?: return null
+        val chat = msg.optJSONObject("chat") ?: return null
+        val chatId = chat.optLong("id", 0L)
+        if (chatId == 0L) return null
+        val type = chat.optString("type", "private")
+        val from = msg.optJSONObject("from") ?: chat
+        val photos = msg.optJSONArray("photo")
+        // Darts, football and slot machines are "dice" too, with values up to 64: only the cube counts,
+        // and only a fresh throw: a lucky old one can be forwarded.
+        val isForwarded = msg.has("forward_origin") || msg.has("forward_date")
+        val cube = msg.optJSONObject("dice")?.takeIf { it.optString("emoji") == DICE_EMOJI && !isForwarded }
+        return TelegramIncomingUpdate(
+            updateId = upd.optLong("update_id", 0L),
+            chatId = chatId.toString(),
+            senderId = from.optLong("id", chatId).toString(),
+            displayName = listOf(from.optString("first_name", ""), from.optString("last_name", ""))
+                .filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Гость $chatId" },
+            username = from.optString("username", "").ifBlank { null },
+            isGroup = type == "group" || type == "supergroup",
+            text = msg.optString("text", "").ifBlank { null },
+            photoFileId = photos?.optJSONObject(photos.length() - 1)?.optString("file_id", "")?.ifBlank { null },
+            voiceFileId = msg.optJSONObject("voice")?.optString("file_id", "")?.ifBlank { null },
+            diceValue = cube?.optInt("value", 0)?.takeIf { it in 1..6 },
+            sentAtMs = msg.optLong("date", 0L) * 1000L
+        )
+    }
 
     suspend fun downloadFile(botToken: String, fileId: String, destFile: File): Result<File> =
         withContext(Dispatchers.IO) {
@@ -201,6 +201,7 @@ class TelegramBotClient {
                         connectTimeout = 10_000
                         readTimeout = 20_000
                     }
+                    if (conn.responseCode !in 200..299) error("Telegram file HTTP ${conn.responseCode}")
                     conn.inputStream.use { input ->
                         FileOutputStream(destFile).use { output ->
                             input.copyTo(output)
@@ -248,7 +249,7 @@ class TelegramBotClient {
     suspend fun sendAnimatedDice(
         botToken: String,
         chatId: String,
-        emoji: String = "🎲"
+        emoji: String = DICE_EMOJI
     ): Result<Int> = withContext(Dispatchers.IO) {
         val token = botToken.trim()
         if (token.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Не задан токен бота"))
@@ -366,6 +367,7 @@ class TelegramBotClient {
     }
 
     companion object {
+        const val DICE_EMOJI = "🎲"
         const val BTN_DICE = "🎲 Бросить кубик"
         const val BTN_COIN = "🪙 Монетка"
         const val BTN_TOAST = "🥂 Хочу сказать тост!"
@@ -375,6 +377,9 @@ class TelegramBotClient {
         const val BTN_MUSIC = "🎵 Заказать музыку"
         const val BTN_ALL_MODS = "👑 Всем модераторам (кто быстрее ответит)"
         const val BTN_CANCEL = "❌ Отмена"
+
+        /** Pressing any of these abandons an unfinished dialog instead of being sent as its text. */
+        val MENU_BUTTONS = setOf(BTN_DICE, BTN_COIN, BTN_TOAST, BTN_GAME, BTN_PRIVATE_MOD, BTN_PRIVATE_GUEST, BTN_MUSIC)
     }
 
     private fun getRequest(urlStr: String): String {

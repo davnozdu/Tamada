@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -61,7 +62,9 @@ fun RemoteControlScreen() {
     val btClient = remember { TamadaBluetoothClient(context) }
 
     var transport by remember { mutableStateOf(RemoteTransport.BLUETOOTH) }
-    var hostAddress by remember { mutableStateOf("") }
+    var addressDraft by rememberSaveable { mutableStateOf("") }
+    // The address in use; what is still being typed must not be polled letter by letter.
+    var hostAddress by rememberSaveable { mutableStateOf("") }
     var pairedDevices by remember { mutableStateOf<List<PairedBtDevice>>(emptyList()) }
     var btConnectedName by remember { mutableStateOf<String?>(null) }
     var connectedStatus by remember { mutableStateOf<RemoteHostStatus?>(null) }
@@ -79,7 +82,8 @@ fun RemoteControlScreen() {
     LaunchedEffect(transport) {
         if (transport == RemoteTransport.WIFI_IP) {
             wifiClient.startDiscovery { foundAddr ->
-                if (hostAddress.isBlank()) {
+                if (hostAddress.isBlank() && addressDraft.isBlank()) {
+                    addressDraft = foundAddr
                     hostAddress = foundAddr
                     feedback = "🟢 Найден Хост в Wi-Fi: $foundAddr"
                 }
@@ -92,11 +96,26 @@ fun RemoteControlScreen() {
 
     // Periodic status refresh while connected
     LaunchedEffect(transport, hostAddress, btConnectedName) {
+        connectedStatus = null
+        var failures = 0
         while (true) {
-            if (transport == RemoteTransport.BLUETOOTH && btClient.isConnected()) {
-                btClient.fetchStatus().onSuccess { connectedStatus = it }
-            } else if (transport == RemoteTransport.WIFI_IP && hostAddress.isNotBlank()) {
-                wifiClient.fetchStatus(hostAddress).onSuccess { connectedStatus = it }
+            val reply = when {
+                transport == RemoteTransport.BLUETOOTH && btConnectedName != null -> btClient.fetchStatus()
+                transport == RemoteTransport.WIFI_IP && hostAddress.isNotBlank() -> wifiClient.fetchStatus(hostAddress)
+                else -> null
+            }
+            reply?.onSuccess {
+                failures = 0
+                connectedStatus = it
+            }?.onFailure {
+                failures++
+                val isBluetooth = transport == RemoteTransport.BLUETOOTH
+                // A dropped Bluetooth socket is gone for good; over Wi-Fi one lost request means nothing.
+                if (isBluetooth || failures >= 2) {
+                    connectedStatus = null
+                    feedback = "🔴 Связь с Хостом потеряна: ${it.message}"
+                }
+                if (isBluetooth) btConnectedName = null
             }
             delay(4000L)
         }
@@ -105,12 +124,13 @@ fun RemoteControlScreen() {
     fun send(action: String, guestName: String? = null, value: String? = null) {
         scope.launch {
             val res = if (transport == RemoteTransport.BLUETOOTH) {
-                if (!btClient.isConnected()) {
+                if (btConnectedName == null) {
                     Result.failure(IllegalStateException("Сначала подключитесь к Хосту по Bluetooth"))
                 } else {
                     btClient.sendCommand(action, guestName, value)
                 }
             } else {
+                if (hostAddress.isBlank() && addressDraft.isNotBlank()) hostAddress = addressDraft.trim()
                 if (hostAddress.isBlank()) {
                     Result.failure(IllegalStateException("Укажите IP Хоста"))
                 } else {
@@ -218,8 +238,8 @@ fun RemoteControlScreen() {
                     }
                 } else {
                     OutlinedTextField(
-                        value = hostAddress,
-                        onValueChange = { hostAddress = it },
+                        value = addressDraft,
+                        onValueChange = { addressDraft = it },
                         label = { Text("IP:порт Хоста (напр. 192.168.1.42:8765)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -228,9 +248,11 @@ fun RemoteControlScreen() {
                         Button(
                             onClick = {
                                 scope.launch {
-                                    feedback = "Подключаемся к $hostAddress..."
-                                    val res = wifiClient.fetchStatus(hostAddress)
+                                    val address = addressDraft.trim()
+                                    feedback = "Подключаемся к $address..."
+                                    val res = wifiClient.fetchStatus(address)
                                     res.onSuccess {
+                                        hostAddress = address
                                         connectedStatus = it
                                         feedback = "🟢 Подключено к «${it.eventTitle}»"
                                     }.onFailure {
@@ -245,6 +267,7 @@ fun RemoteControlScreen() {
                             onClick = {
                                 feedback = "Ищем Хост по mDNS..."
                                 wifiClient.startDiscovery { addr ->
+                                    addressDraft = addr
                                     hostAddress = addr
                                     feedback = "🟢 Найден Хост: $addr"
                                 }

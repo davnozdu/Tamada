@@ -1,6 +1,7 @@
 package ru.tamada.app.domain
 
 import ru.tamada.ipc.IpcConstants
+import java.util.Calendar
 import java.util.UUID
 
 enum class ReminderTarget(val labelRu: String) {
@@ -15,9 +16,44 @@ data class PartyReminder(
     val minute: Int,
     val title: String,
     val target: ReminderTarget = ReminderTarget.PRIVATE_MODERATOR,
+    val dueAtMs: Long,
     val fired: Boolean = false
 ) {
     fun formattedTime(): String = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+
+    /**
+     * Due from its moment on, not only during that exact minute: a busy host would otherwise miss it.
+     * While a guest holds the floor only silent alerts and the chimes go through; the rest wait.
+     */
+    fun isDue(nowMs: Long, guestHasFloor: Boolean): Boolean =
+        !fired && nowMs >= dueAtMs && (!guestHasFloor || target != ReminderTarget.PUBLIC_SPEAK)
+
+    companion object {
+        fun inMinutes(minutes: Int, title: String, target: ReminderTarget, nowMs: Long = System.currentTimeMillis()): PartyReminder =
+            at(Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                add(Calendar.MINUTE, minutes.coerceAtLeast(1))
+            }, title, target)
+
+        /** The nearest future [hour]:[minute]: today, or tomorrow when it has already passed. */
+        fun atClock(hour: Int, minute: Int, title: String, target: ReminderTarget, nowMs: Long = System.currentTimeMillis()): PartyReminder =
+            at(Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= nowMs) add(Calendar.DAY_OF_MONTH, 1)
+            }, title, target)
+
+        private fun at(cal: Calendar, title: String, target: ReminderTarget) = PartyReminder(
+            hour = cal.get(Calendar.HOUR_OF_DAY),
+            minute = cal.get(Calendar.MINUTE),
+            title = title,
+            target = target,
+            dueAtMs = cal.timeInMillis
+        )
+    }
 }
 
 enum class MusicRequestStyle(
@@ -50,6 +86,14 @@ data class PendingMusicRequest(
     val appleUrl: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )
+
+/** Requests no evening needs, recognisable without the LLM. Whole words only: «Математика» is not «мат». */
+fun isUnsuitableMusicRequest(label: String): Boolean {
+    val words = spokenWords(label)
+    return words.any { w ->
+        w in setOf("мат", "матом", "матерная", "матерные", "funeral") || w.startsWith("похорон") || w.startsWith("траур")
+    } || "18+" in label
+}
 
 object SecretMissionsCatalog {
     val allMissions: List<String> = listOf(

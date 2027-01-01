@@ -2,6 +2,7 @@ package ru.tamada.app.vision
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.util.Base64
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -120,19 +121,16 @@ class TableVisionAnalyzer(
     private fun toCompactBitmap(image: ImageProxy, maxSide: Int): Bitmap? {
         return runCatching {
             val bitmap = image.toBitmap()
-            val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
-            if (scale < 1f) {
-                val scaled = Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * scale).toInt().coerceAtLeast(1),
-                    (bitmap.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
-                bitmap.recycle()
-                scaled
-            } else {
-                bitmap
+            val scale = (maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)).coerceAtMost(1f)
+            val rotation = image.imageInfo.rotationDegrees
+            if (scale == 1f && rotation == 0) return@runCatching bitmap
+            // The sensor is mounted sideways: without the turn faces, raised hands and photos all lie on their side.
+            val upright = Matrix().apply {
+                postScale(scale, scale)
+                postRotate(rotation.toFloat())
             }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, upright, true)
+                .also { if (it !== bitmap) bitmap.recycle() }
         }.getOrNull()
     }
 

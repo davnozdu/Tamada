@@ -1,0 +1,75 @@
+package ru.tamada.app.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VoiceIntentsTest {
+    @Test
+    fun explicitGameCommands() {
+        assertEquals(VoiceGameCommand.ROLL_TWO, VoiceIntents.gameCommand("Кинь кубики!"))
+        assertEquals(VoiceGameCommand.ROLL_ONE, VoiceIntents.gameCommand("брось кубик"))
+        assertEquals(VoiceGameCommand.ROLL_TWO, VoiceIntents.gameCommand("два кубика"))
+        assertEquals(VoiceGameCommand.FLIP_COIN, VoiceIntents.gameCommand("подбрось монетку"))
+        assertEquals(VoiceGameCommand.FLIP_COIN, VoiceIntents.gameCommand("орёл или решка?"))
+        assertEquals(VoiceGameCommand.NEXT_CARD, VoiceIntents.gameCommand("давай дальше"))
+        assertEquals(VoiceGameCommand.NEXT_CARD, VoiceIntents.gameCommand("Следующий вопрос, пожалуйста"))
+        assertEquals(VoiceGameCommand.REVEAL_ANSWER, VoiceIntents.gameCommand("сдаюсь"))
+        assertEquals(VoiceGameCommand.REVEAL_ANSWER, VoiceIntents.gameCommand("какой правильный ответ"))
+    }
+
+    @Test
+    fun tableTalkIsNotACommand() {
+        listOf(
+            "в следующем году поедем на море",
+            "а дальше мы пошли домой",
+            "какая мягкость у этого торта",
+            "у нас в доме новая кость для собаки лежит",
+            "хочу подарок"
+        ).forEach { assertNull(it, VoiceIntents.gameCommand(it)) }
+    }
+
+    @Test
+    fun bareWordsAreAnswersWhenAnsweringACard() {
+        assertNull(VoiceIntents.gameCommand("монета", asAnswer = true))
+        assertNull(VoiceIntents.gameCommand("орёл", asAnswer = true))
+        assertEquals(VoiceGameCommand.ROLL_TWO, VoiceIntents.gameCommand("кинь кубики", asAnswer = true))
+    }
+
+    @Test
+    fun confirmationUnderstandsNegation() {
+        assertEquals(true, VoiceIntents.confirmation("Да, это я"))
+        assertEquals(true, VoiceIntents.confirmation("я"))
+        assertEquals(false, VoiceIntents.confirmation("нет, это не я"))
+        assertEquals(false, VoiceIntents.confirmation("я не хочу"))
+        assertNull(VoiceIntents.confirmation("передай салат"))
+        assertNull(VoiceIntents.confirmation("когда подадут горячее"))
+    }
+
+    @Test
+    fun onlyAClosingPhraseEndsTheToast() {
+        assertTrue(VoiceIntents.endsToast("Так выпьем же за нас!"))
+        assertTrue(VoiceIntents.endsToast("с Новым годом, ура!"))
+        assertTrue(VoiceIntents.endsToast("ну, будем"))
+        assertFalse(VoiceIntents.endsToast("люблю нашу культуру"))
+        assertFalse(VoiceIntents.endsToast("я хочу выпить за вас потому что вы лучшие"))
+        assertFalse(VoiceIntents.endsToast("в этом году мы будем чаще встречаться"))
+    }
+
+    @Test
+    fun volunteersForTheFloor() {
+        assertTrue(VoiceIntents.volunteersToSpeak("я хочу сказать тост"))
+        assertFalse(VoiceIntents.volunteersToSpeak("я пока не хочу"))
+        assertFalse(VoiceIntents.volunteersToSpeak("салат удался"))
+    }
+
+    @Test
+    fun wakeWordIsCutOff() {
+        assertEquals("кинь кубики", VoiceIntents.withoutWakeWord("Тамада, кинь кубики"))
+        assertEquals("как дела?", VoiceIntents.withoutWakeWord("Эй, тамада! как дела?"))
+        assertEquals("", VoiceIntents.withoutWakeWord("Тамада!"))
+        assertEquals("включи музыку", VoiceIntents.withoutWakeWord("включи музыку"))
+    }
+}
